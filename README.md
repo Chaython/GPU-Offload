@@ -8,6 +8,7 @@ The MVP contains:
 - Rayon CPU reference execution
 - Optional portable GPU compute through wgpu
 - A simple affine transform workload to verify dispatch and readback
+- Caller-supplied WGSL compute kernels with an exact-source pipeline cache
 - CLI diagnostics and correctness-checked benchmark
 - Windows CI for CPU tests and GPU-feature compilation
 
@@ -24,11 +25,12 @@ cargo run --release -p gpuw-cli -- info
 cargo run --release -p gpuw-cli -- bench --target cpu --elements 1000000
 cargo check -p gpuw-cli --features gpu
 cargo run --release -p gpuw-cli --features gpu -- info
+cargo run --release -p gpuw-cli --features gpu -- run-kernel --shader examples/square.wgsl --elements 1000000
 cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000 --iterations 20
 cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
 ```
 
-The benchmark performs one warm-up execution, then times the requested number of iterations (default: 5) and reports total and average time. Adapter/device and pipeline initialization are excluded from the timed region. It currently includes input upload, dispatch, synchronization and readback; GPU buffers are retained and reused across calls, growing only when a larger workload arrives. Bind groups and command encoders are still created per call. The auto threshold is a placeholder, not a measured universal crossover.
+The generic kernel API uses group 0 bindings 0/1 for read-only input and read-write output storage buffers, and binding 2 for caller-defined uniform parameters. `run-kernel` demonstrates this ABI; its example shader expects the element count in the first uniform u32 and uses 256 threads per workgroup. Pipelines are cached by exact WGSL source and entry point for the lifetime of the backend. The benchmark performs one warm-up execution, then times the requested number of iterations (default: 5) and reports total and average time. Adapter/device and pipeline initialization are excluded from the timed region. It currently includes input upload, dispatch, synchronization and readback; GPU buffers are retained and reused across calls, growing only when a larger workload arrives. Bind groups and command encoders are still created per call. The auto threshold is a placeholder, not a measured universal crossover.
 
 ## Workspace
 
