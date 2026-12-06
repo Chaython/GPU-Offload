@@ -9,6 +9,7 @@ default = []
 gpu = ["dep:gpuw-backend-wgpu"]
 [dependencies]
 anyhow.workspace = true
+bytemuck.workspace = true
 clap.workspace = true
 gpuw-core = { path = "../gpuw-core" }
 gpuw-backend-wgpu = { path = "../gpuw-backend-wgpu", optional = true }
