@@ -156,7 +156,9 @@ impl WgpuBackend {
         self.ensure_scratch(byte_len, uniform_len);
 
         let key = (shader_source.to_owned(), entry_point.to_owned());
-        if !self.pipelines.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.pipelines.entry(key.clone())
+        {
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("user-compute-shader"),
                 source: wgpu::ShaderSource::Wgsl(shader_source.into()),
@@ -169,7 +171,7 @@ impl WgpuBackend {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            self.pipelines.insert(key.clone(), pipeline);
+            entry.insert(pipeline);
         }
         let pipeline = self.pipelines.get(&key).expect("pipeline was inserted");
         let buffers = self.scratch.as_ref().expect("scratch buffers were allocated");
