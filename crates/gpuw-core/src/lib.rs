@@ -56,11 +56,13 @@ mod tests {
 
     #[test]
     fn empty_input_stays_empty() {
-        assert!(Transform {
-            scale: 1.0,
-            bias: 0.0,
-        }
-        .apply(&[])
-        .is_empty());
+        assert!(
+            Transform {
+                scale: 1.0,
+                bias: 0.0,
+            }
+            .apply(&[])
+            .is_empty()
+        );
     }
 }
