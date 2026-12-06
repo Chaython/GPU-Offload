@@ -1,7 +1,39 @@
 # GPU-Offload
 
-A Rust-first project exploring workload execution across CPU and GPU. The first milestone is a verified compute runtime, followed by shader/pipeline compilation acceleration through caching, parallel preparation, and supported application integrations.
+Rust-first CPU/GPU workload runtime and research project. The initial milestone is a correctness-checked compute backend; later milestones target reusable execution resources, workload scheduling, shader/pipeline caching and supported engine integrations.
 
-> GPU execution is not a universal replacement for CPU work. Workloads must be parallelizable and have an appropriate GPU implementation. Shader compilation also includes CPU-heavy frontend and optimization stages; generic GPU offload is not assumed.
+## Current status
 
-See the workspace crates and docs for the current MVP.
+The MVP contains:
+- Rayon CPU reference execution
+- Optional portable GPU compute through wgpu
+- A simple affine transform workload to verify dispatch and readback
+- CLI diagnostics and correctness-checked benchmark
+- Windows CI for CPU tests and GPU-feature compilation
+
+This is a foundation, not yet a universal accelerator or shader-compiler replacement. GPU execution only helps suitable parallel workloads. Shader compilation has CPU-heavy parsing and optimization stages; the practical first wins are parallel compilation, content-addressed caching, deduplication and pipeline prewarming.
+
+## Build and run
+
+Install stable Rust 1.87 or newer.
+
+```powershell
+cargo fmt --all -- --check
+cargo test --workspace
+cargo run --release -p gpuw-cli -- info
+cargo run --release -p gpuw-cli -- bench --target cpu --elements 1000000
+cargo check -p gpuw-cli --features gpu
+cargo run --release -p gpuw-cli --features gpu -- info
+cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000
+cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
+```
+
+The GPU benchmark currently includes per-run buffer allocation, upload, dispatch, synchronization and readback. Adapter/device and pipeline creation are also currently included in the CLI's reported elapsed time; this will be separated in the next benchmark/runtime pass. The auto threshold is a placeholder, not a measured universal crossover.
+
+## Workspace
+
+- `gpuw-core`: workload contracts and CPU reference.
+- `gpuw-backend-wgpu`: portable GPU compute backend.
+- `gpuw-cli`: diagnostics and benchmark harness.
+
+See [architecture](docs/ARCHITECTURE.md) and [benchmarking](docs/BENCHMARKING.md).
