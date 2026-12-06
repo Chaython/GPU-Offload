@@ -112,6 +112,34 @@ impl WgpuBackend {
         )
     }
 
+    /// Compile and cache a WGSL compute pipeline before it is needed for execution.
+    ///
+    /// Call this during application startup or a loading screen to move pipeline
+    /// creation away from a latency-sensitive first dispatch.
+    pub fn prewarm_f32_kernel(&mut self, shader_source: &str, entry_point: &str) -> Result<()> {
+        let key = (shader_source.to_owned(), entry_point.to_owned());
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.pipelines.entry(key) {
+            let shader = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("user-compute-shader"),
+                    source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                });
+            let pipeline = self
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("cached-user-compute-pipeline"),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+            entry.insert(pipeline);
+        }
+        Ok(())
+    }
+
     /// Run a caller-supplied WGSL kernel over one f32 input and output buffer.
     ///
     /// Binding contract:
@@ -156,27 +184,8 @@ impl WgpuBackend {
         let uniform_len = (uniform_data.len() as u64).max(16).next_multiple_of(16);
         self.ensure_scratch(byte_len, uniform_len);
 
+        self.prewarm_f32_kernel(shader_source, entry_point)?;
         let key = (shader_source.to_owned(), entry_point.to_owned());
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.pipelines.entry(key.clone())
-        {
-            let shader = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("user-compute-shader"),
-                    source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-                });
-            let pipeline = self
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("cached-user-compute-pipeline"),
-                    layout: None,
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
-            entry.insert(pipeline);
-        }
         let pipeline = self.pipelines.get(&key).expect("pipeline was inserted");
         let buffers = self
             .scratch
