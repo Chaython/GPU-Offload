@@ -145,6 +145,13 @@ impl WgpuBackend {
         }
 
         let byte_len = std::mem::size_of_val(input) as u64;
+        let limits = self.device.limits();
+        if byte_len > u64::from(limits.max_storage_buffer_binding_size) {
+            bail!("Input exceeds the device storage-buffer binding limit");
+        }
+        if workgroups_x > limits.max_compute_workgroups_per_dimension {
+            bail!("workgroups_x exceeds the device dispatch limit");
+        }
         let uniform_len = (uniform_data.len() as u64).max(16).next_multiple_of(16);
         self.ensure_scratch(byte_len, uniform_len);
 
@@ -285,5 +292,23 @@ impl WgpuBackend {
             params,
             readback,
         });
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_square_shader_is_valid_wgsl() {
+        let source = include_str!("../../../examples/square.wgsl");
+        let module = naga::front::wgsl::parse_str(source)
+            .expect("example WGSL should parse");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("example WGSL should validate");
     }
 }
