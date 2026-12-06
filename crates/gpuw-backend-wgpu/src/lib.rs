@@ -41,6 +41,7 @@ pub struct WgpuBackend {
     adapter_name: String,
     scratch: Option<ScratchBuffers>,
     pipelines: HashMap<(String, String), wgpu::ComputePipeline>,
+    bind_groups: HashMap<(String, String), wgpu::BindGroup>,
 }
 
 impl WgpuBackend {
@@ -81,6 +82,7 @@ impl WgpuBackend {
             adapter_name: format!("{} ({:?})", info.name, info.backend),
             scratch: None,
             pipelines: HashMap::new(),
+            bind_groups: HashMap::new(),
         })
     }
 
@@ -181,24 +183,30 @@ impl WgpuBackend {
         padded_uniform[..uniform_data.len()].copy_from_slice(uniform_data);
         self.queue.write_buffer(&buffers.params, 0, &padded_uniform);
 
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("user-kernel-bind-group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffers.input.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffers.output.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: buffers.params.as_entire_binding(),
-                },
-            ],
-        });
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.bind_groups.entry(key.clone())
+        {
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cached-user-kernel-bind-group"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffers.input.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buffers.output.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buffers.params.as_entire_binding(),
+                    },
+                ],
+            });
+            entry.insert(bind_group);
+        }
+        let bind_group = self.bind_groups.get(&key).expect("bind group was inserted");
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("user-kernel-encoder"),
@@ -287,6 +295,7 @@ impl WgpuBackend {
             mapped_at_creation: false,
         });
 
+        self.bind_groups.clear();
         self.scratch = Some(ScratchBuffers {
             capacity_bytes,
             input,
