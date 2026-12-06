@@ -17,10 +17,15 @@ fn main()->Result<()> {
    let input=make_input(elements); let transform=Transform { scale,bias };
    let requested=match target { Target::Cpu=>ExecutionTarget::Cpu,Target::Gpu=>ExecutionTarget::Gpu,Target::Auto=>ExecutionTarget::Auto };
    let use_gpu=match requested { ExecutionTarget::Cpu=>false,ExecutionTarget::Gpu=>true,ExecutionTarget::Auto=>should_try_gpu(elements) };
+   #[cfg(feature="gpu")]
+   let gpu_backend=if use_gpu { Some(gpuw_backend_wgpu::WgpuBackend::new()?) } else { None };
+   #[cfg(not(feature="gpu"))]
+   if use_gpu { bail!("GPU target requested but GPU feature is disabled; use --features gpu"); }
+   // Backend/device/pipeline initialization is deliberately outside the timed region.
    let start=Instant::now();
    let output=if use_gpu {
-    #[cfg(feature="gpu")] { gpuw_backend_wgpu::WgpuBackend::new()?.transform(&input,scale,bias)? }
-    #[cfg(not(feature="gpu"))] { bail!("GPU target requested but GPU feature is disabled; use --features gpu"); }
+    #[cfg(feature="gpu")] { gpu_backend.as_ref().expect("GPU backend initialized").transform(&input,scale,bias)? }
+    #[cfg(not(feature="gpu"))] { unreachable!() }
    } else { transform.apply(&input) };
    let elapsed=start.elapsed(); let reference=transform.apply(&input);
    let max_error=output.iter().zip(&reference).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
