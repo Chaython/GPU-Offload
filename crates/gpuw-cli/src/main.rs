@@ -1,6 +1,6 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{make_input, should_try_gpu, ExecutionTarget, Transform};
+use gpuw_core::{ExecutionTarget, Transform, make_input, should_try_gpu};
 use std::time::Instant;
 
 #[derive(Parser)]
