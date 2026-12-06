@@ -1,6 +1,6 @@
 # Benchmarking
 
-Run release builds and compare CPU/GPU at multiple sizes. GPU timing includes buffer allocation, upload, dispatch, device synchronization and readback, but excludes adapter/device and pipeline initialization. Record adapter, driver, OS, backend, power mode and warm/cold state.
+Run release builds and compare CPU/GPU at multiple sizes. The CLI performs one warm-up execution, then times repeated iterations (default 5). Adapter/device and pipeline initialization are excluded. GPU timing includes input upload, dispatch, device synchronization and readback. GPU buffers are retained between iterations; bind groups and command encoders are created per call. Record adapter, driver, OS, backend, power mode and warm/cold state.
 
     cargo run --release -p gpuw-cli -- info
     cargo run --release -p gpuw-cli -- bench --target cpu --elements 1000000
