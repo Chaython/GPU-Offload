@@ -158,19 +158,24 @@ impl WgpuBackend {
         self.ensure_scratch(byte_len, uniform_len);
 
         let key = (shader_source.to_owned(), entry_point.to_owned());
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.pipelines.entry(key.clone()) {
-            let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("user-compute-shader"),
-                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-            });
-            let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cached-user-compute-pipeline"),
-                layout: None,
-                module: &shader,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.pipelines.entry(key.clone())
+        {
+            let shader = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("user-compute-shader"),
+                    source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                });
+            let pipeline = self
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("cached-user-compute-pipeline"),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
             entry.insert(pipeline);
         }
         let pipeline = self.pipelines.get(&key).expect("pipeline was inserted");
