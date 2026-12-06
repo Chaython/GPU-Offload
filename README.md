@@ -24,11 +24,11 @@ cargo run --release -p gpuw-cli -- info
 cargo run --release -p gpuw-cli -- bench --target cpu --elements 1000000
 cargo check -p gpuw-cli --features gpu
 cargo run --release -p gpuw-cli --features gpu -- info
-cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000
+cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000 --iterations 20
 cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
 ```
 
-The GPU benchmark excludes adapter/device and pipeline initialization from the timed region. It currently includes input upload, dispatch, synchronization and readback; GPU buffers are retained and reused across calls, growing only when a larger workload arrives. Bind groups and command encoders are still created per call. The auto threshold is a placeholder, not a measured universal crossover.
+The benchmark performs one warm-up execution, then times the requested number of iterations (default: 5) and reports total and average time. Adapter/device and pipeline initialization are excluded from the timed region. It currently includes input upload, dispatch, synchronization and readback; GPU buffers are retained and reused across calls, growing only when a larger workload arrives. Bind groups and command encoders are still created per call. The auto threshold is a placeholder, not a measured universal crossover.
 
 ## Workspace
 
