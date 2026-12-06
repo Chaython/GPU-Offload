@@ -2,8 +2,8 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use gpuw_core::{ExecutionTarget, Transform, make_input, should_try_gpu};
 #[cfg(feature = "gpu")]
-use std::{fs, path::PathBuf};
-use std::time::Instant;
+use std::fs;
+use std::{path::PathBuf, time::Instant};
 
 #[derive(Parser)]
 #[command(name = "gpuw", about = "CPU/GPU workload execution prototype")]
