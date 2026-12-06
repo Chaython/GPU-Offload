@@ -158,9 +158,7 @@ impl WgpuBackend {
         self.ensure_scratch(byte_len, uniform_len);
 
         let key = (shader_source.to_owned(), entry_point.to_owned());
-        if let std::collections::hash_map::Entry::Vacant(entry) =
-            self.pipelines.entry(key.clone())
-        {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.pipelines.entry(key.clone()) {
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("user-compute-shader"),
                 source: wgpu::ShaderSource::Wgsl(shader_source.into()),
@@ -176,9 +174,13 @@ impl WgpuBackend {
             entry.insert(pipeline);
         }
         let pipeline = self.pipelines.get(&key).expect("pipeline was inserted");
-        let buffers = self.scratch.as_ref().expect("scratch buffers were allocated");
+        let buffers = self
+            .scratch
+            .as_ref()
+            .expect("scratch buffers were allocated");
 
-        self.queue.write_buffer(&buffers.input, 0, bytemuck::cast_slice(input));
+        self.queue
+            .write_buffer(&buffers.input, 0, bytemuck::cast_slice(input));
         let mut padded_uniform = vec![0_u8; uniform_len as usize];
         padded_uniform[..uniform_data.len()].copy_from_slice(uniform_data);
         self.queue.write_buffer(&buffers.params, 0, &padded_uniform);
@@ -208,9 +210,11 @@ impl WgpuBackend {
         }
         let bind_group = self.bind_groups.get(&key).expect("bind group was inserted");
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("user-kernel-encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("user-kernel-encoder"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("user-kernel-pass"),
@@ -258,7 +262,9 @@ impl WgpuBackend {
         let capacity_bytes = self
             .scratch
             .as_ref()
-            .map_or(required_bytes, |buffers| buffers.capacity_bytes.max(required_bytes))
+            .map_or(required_bytes, |buffers| {
+                buffers.capacity_bytes.max(required_bytes)
+            })
             .next_power_of_two()
             .max(4);
         let uniform_capacity = self
@@ -306,14 +312,12 @@ impl WgpuBackend {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn bundled_square_shader_is_valid_wgsl() {
         let source = include_str!("../../../examples/square.wgsl");
-        let module = naga::front::wgsl::parse_str(source)
-            .expect("example WGSL should parse");
+        let module = naga::front::wgsl::parse_str(source).expect("example WGSL should parse");
         let mut validator = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
