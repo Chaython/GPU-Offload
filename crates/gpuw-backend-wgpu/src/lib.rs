@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -47,9 +47,7 @@ impl WgpuBackend {
     }
 
     async fn new_async() -> Result<Self> {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -91,19 +89,18 @@ impl WgpuBackend {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: wgpu::BufferSize::new(
-                            std::mem::size_of::<Params>() as u64,
+                            std::mem::size_of::<Params>() as u64
                         ),
                     },
                     count: None,
                 },
             ],
         });
-        let pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("transform-pipeline-layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("transform-pipeline-layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("transform-pipeline"),
             layout: Some(&pipeline_layout),
@@ -138,7 +135,10 @@ impl WgpuBackend {
         let byte_len = std::mem::size_of_val(input) as u64;
         self.ensure_scratch(byte_len);
 
-        let buffers = self.scratch.as_ref().expect("scratch buffers were allocated");
+        let buffers = self
+            .scratch
+            .as_ref()
+            .expect("scratch buffers were allocated");
         self.queue
             .write_buffer(&buffers.input, 0, bytemuck::cast_slice(input));
         let params = Params {
@@ -183,13 +183,7 @@ impl WgpuBackend {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.dispatch_workgroups((input.len() as u32).div_ceil(256), 1, 1);
         }
-        encoder.copy_buffer_to_buffer(
-            &buffers.output,
-            0,
-            &buffers.readback,
-            0,
-            byte_len,
-        );
+        encoder.copy_buffer_to_buffer(&buffers.output, 0, &buffers.readback, 0, byte_len);
         let submission_index = self.queue.submit(Some(encoder.finish()));
 
         let slice = buffers.readback.slice(..byte_len);
@@ -238,16 +232,18 @@ impl WgpuBackend {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let params = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("reusable-params"),
-            contents: bytemuck::bytes_of(&Params {
-                count: 0,
-                scale: 1.0,
-                bias: 0.0,
-                pad: 0,
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("reusable-params"),
+                contents: bytemuck::bytes_of(&Params {
+                    count: 0,
+                    scale: 1.0,
+                    bias: 0.0,
+                    pad: 0,
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("reusable-readback"),
             size: capacity_bytes,
