@@ -28,7 +28,7 @@ cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 
 cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
 ```
 
-The GPU benchmark currently includes per-run buffer allocation, upload, dispatch, synchronization and readback. Adapter/device and pipeline creation are also currently included in the CLI's reported elapsed time; this will be separated in the next benchmark/runtime pass. The auto threshold is a placeholder, not a measured universal crossover.
+The GPU benchmark excludes adapter/device and pipeline initialization from the timed region. It currently includes input upload, dispatch, synchronization and readback; GPU buffers are retained and reused across calls, growing only when a larger workload arrives. Bind groups and command encoders are still created per call. The auto threshold is a placeholder, not a measured universal crossover.
 
 ## Workspace
 
