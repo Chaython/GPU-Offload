@@ -4,7 +4,7 @@
 - gpuw-backend-wgpu: portable GPU compute backend. Current proof workload is an affine transform.
 - gpuw-cli: diagnostics and repeatable correctness/performance checks.
 
-The current GPU path includes allocation, upload, dispatch, synchronization and readback. It favors correctness over peak throughput. Next: reusable device buffers, asynchronous submission, batching, backend capability discovery and workload-size calibration.
+The current GPU path reuses input, output, parameter and readback buffers, growing them only when a larger request arrives. Each call still creates a bind group and command encoder, uploads input, dispatches, waits for completion and reads results back synchronously. It favors correctness and a simple reference path over peak throughput. Next: asynchronous submission, batched workloads, backend capability discovery and measured workload-size calibration.
 
 ## Shader compilation direction
 
