@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-const SHADER: &str = r#"
+const TRANSFORM_SHADER: &str = r#"
 struct Params { count: u32, scale: f32, bias: f32, _pad: u32 };
 @group(0) @binding(0) var<storage, read> input_data: array<f32>;
 @group(0) @binding(1) var<storage, read_write> output_data: array<f32>;
@@ -36,9 +38,9 @@ struct ScratchBuffers {
 pub struct WgpuBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::ComputePipeline,
     adapter_name: String,
     scratch: Option<ScratchBuffers>,
+    pipelines: HashMap<(String, String), wgpu::ComputePipeline>,
 }
 
 impl WgpuBackend {
@@ -73,49 +75,12 @@ impl WgpuBackend {
             .await
             .context("Failed to create GPU device")?;
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("affine-transform"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("transform-layout"),
-            entries: &[
-                storage_entry(0, true),
-                storage_entry(1, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(
-                            std::mem::size_of::<Params>() as u64
-                        ),
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("transform-pipeline-layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("transform-pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-
         Ok(Self {
             device,
             queue,
-            pipeline,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
             scratch: None,
+            pipelines: HashMap::new(),
         })
     }
 
@@ -123,7 +88,7 @@ impl WgpuBackend {
         &self.adapter_name
     }
 
-    /// Execute an affine transform, retaining GPU allocations for subsequent calls.
+    /// Execute the built-in affine transform, retaining GPU allocations between calls.
     pub fn transform(&mut self, input: &[f32], scale: f32, bias: f32) -> Result<Vec<f32>> {
         if input.is_empty() {
             return Ok(Vec::new());
@@ -131,28 +96,85 @@ impl WgpuBackend {
         if input.len() > u32::MAX as usize {
             bail!("Input exceeds shader indexing limit");
         }
-
-        let byte_len = std::mem::size_of_val(input) as u64;
-        self.ensure_scratch(byte_len);
-
-        let buffers = self
-            .scratch
-            .as_ref()
-            .expect("scratch buffers were allocated");
-        self.queue
-            .write_buffer(&buffers.input, 0, bytemuck::cast_slice(input));
         let params = Params {
             count: input.len() as u32,
             scale,
             bias,
             pad: 0,
         };
-        self.queue
-            .write_buffer(&buffers.params, 0, bytemuck::bytes_of(&params));
+        self.run_f32_kernel(
+            TRANSFORM_SHADER,
+            "main",
+            input,
+            bytemuck::bytes_of(&params),
+            (input.len() as u32).div_ceil(256),
+        )
+    }
+
+    /// Run a caller-supplied WGSL kernel over one f32 input and output buffer.
+    ///
+    /// Binding contract:
+    /// - group 0, binding 0: read-only storage array<f32> input
+    /// - group 0, binding 1: read-write storage array<f32> output
+    /// - group 0, binding 2: uniform buffer containing caller-defined parameters
+    ///
+    /// The caller owns bounds checking and workgroup sizing. Uniform data is padded to
+    /// a 16-byte boundary. Pipelines are cached by the exact shader source and entry point.
+    pub fn run_f32_kernel(
+        &mut self,
+        shader_source: &str,
+        entry_point: &str,
+        input: &[f32],
+        uniform_data: &[u8],
+        workgroups_x: u32,
+    ) -> Result<Vec<f32>> {
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
+        if input.len() > u32::MAX as usize {
+            bail!("Input exceeds shader indexing limit");
+        }
+        if workgroups_x == 0 {
+            bail!("workgroups_x must be greater than zero");
+        }
+        if uniform_data.len() > 65_536 {
+            bail!("Uniform data exceeds the portable 64 KiB limit");
+        }
+        if uniform_data.len() % 4 != 0 {
+            bail!("Uniform data length must be a multiple of 4 bytes");
+        }
+
+        let byte_len = std::mem::size_of_val(input) as u64;
+        let uniform_len = (uniform_data.len() as u64).max(16).next_multiple_of(16);
+        self.ensure_scratch(byte_len, uniform_len);
+
+        let key = (shader_source.to_owned(), entry_point.to_owned());
+        if !self.pipelines.contains_key(&key) {
+            let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("user-compute-shader"),
+                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+            });
+            let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cached-user-compute-pipeline"),
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.pipelines.insert(key.clone(), pipeline);
+        }
+        let pipeline = self.pipelines.get(&key).expect("pipeline was inserted");
+        let buffers = self.scratch.as_ref().expect("scratch buffers were allocated");
+
+        self.queue.write_buffer(&buffers.input, 0, bytemuck::cast_slice(input));
+        let mut padded_uniform = vec![0_u8; uniform_len as usize];
+        padded_uniform[..uniform_data.len()].copy_from_slice(uniform_data);
+        self.queue.write_buffer(&buffers.params, 0, &padded_uniform);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("transform-bind-group"),
-            layout: &self.pipeline.get_bind_group_layout(0),
+            label: Some("user-kernel-bind-group"),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -169,19 +191,17 @@ impl WgpuBackend {
             ],
         });
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("transform-encoder"),
-            });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("user-kernel-encoder"),
+        });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("transform-pass"),
+                label: Some("user-kernel-pass"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((input.len() as u32).div_ceil(256), 1, 1);
+            pass.dispatch_workgroups(workgroups_x, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&buffers.output, 0, &buffers.readback, 0, byte_len);
         let submission_index = self.queue.submit(Some(encoder.finish()));
@@ -210,16 +230,29 @@ impl WgpuBackend {
         Ok(result)
     }
 
-    fn ensure_scratch(&mut self, required_bytes: u64) {
-        if self
-            .scratch
-            .as_ref()
-            .is_some_and(|buffers| buffers.capacity_bytes >= required_bytes)
-        {
+    fn ensure_scratch(&mut self, required_bytes: u64, required_uniform_bytes: u64) {
+        if self.scratch.as_ref().is_some_and(|buffers| {
+            buffers.capacity_bytes >= required_bytes
+                && buffers.params.size() >= required_uniform_bytes
+        }) {
             return;
         }
 
-        let capacity_bytes = required_bytes.next_power_of_two().max(4);
+        let capacity_bytes = self
+            .scratch
+            .as_ref()
+            .map_or(required_bytes, |buffers| buffers.capacity_bytes.max(required_bytes))
+            .next_power_of_two()
+            .max(4);
+        let uniform_capacity = self
+            .scratch
+            .as_ref()
+            .map_or(required_uniform_bytes, |buffers| {
+                buffers.params.size().max(required_uniform_bytes)
+            })
+            .next_power_of_two()
+            .max(16);
+
         let input = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("reusable-input"),
             size: capacity_bytes,
@@ -232,18 +265,12 @@ impl WgpuBackend {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let params = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("reusable-params"),
-                contents: bytemuck::bytes_of(&Params {
-                    count: 0,
-                    scale: 1.0,
-                    bias: 0.0,
-                    pad: 0,
-                }),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("reusable-params"),
+            size: uniform_capacity,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("reusable-readback"),
             size: capacity_bytes,
@@ -258,18 +285,5 @@ impl WgpuBackend {
             params,
             readback,
         });
-    }
-}
-
-fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
     }
 }
