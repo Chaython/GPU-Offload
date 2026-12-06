@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 const TRANSFORM_SHADER: &str = r#"
 struct Params { count: u32, scale: f32, bias: f32, _pad: u32 };
@@ -226,7 +225,7 @@ impl WgpuBackend {
                 timestamp_writes: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(0, bind_group, &[]);
             pass.dispatch_workgroups(workgroups_x, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&buffers.output, 0, &buffers.readback, 0, byte_len);
