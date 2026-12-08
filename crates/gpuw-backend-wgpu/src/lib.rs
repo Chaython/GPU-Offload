@@ -867,6 +867,26 @@ impl WgpuBackend {
 
 #[cfg(test)]
 mod tests {
+    use super::InFlightPermit;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn in_flight_permits_enforce_limit_and_release_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let first = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
+        let second = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        assert!(InFlightPermit::try_acquire(Arc::clone(&counter), 2).is_err());
+
+        drop(first);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        let third = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
+        drop(second);
+        drop(third);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn bundled_square_shader_is_valid_wgsl() {
         let source = include_str!("../../../examples/square.wgsl");
