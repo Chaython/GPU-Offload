@@ -4,7 +4,7 @@
 - gpuw-backend-wgpu: portable GPU compute backend with caller-supplied WGSL kernels and a per-backend compute-pipeline cache. The affine transform remains the correctness reference workload.
 - gpuw-cli: diagnostics and repeatable correctness/performance checks.
 
-The current GPU path reuses input, output, parameter and readback buffers, growing them only when a larger request arrives. Each call reuses cached bind groups when scratch buffers are unchanged, but still creates a command encoder, uploads input, dispatches, waits for completion and reads results back synchronously. It favors correctness and a simple reference path over peak throughput. Next: batched workloads, asynchronous submission/readback, backend capability discovery and measured workload-size calibration.
+The current GPU path reuses input, output, parameter and readback buffers, growing them only when a larger request arrives. The single-kernel path reuses cached bind groups when scratch buffers are unchanged, but still creates a command encoder, submits, waits for completion and reads results back synchronously. `run_f32_kernels` accepts independent jobs, records all dispatches and copies into one command buffer, submits once, then maps all outputs and performs one device wait. Each batch job currently owns temporary input/output/uniform/readback buffers; a pooled multi-job allocator and asynchronous completion API remain future work. The batch API is useful when an application has several independent kernels ready together, not as a way to make one kernel itself faster. Next: pooled batch allocations, asynchronous submission/readback, backend capability discovery and measured workload-size calibration.
 
 ## Shader compilation direction
 
