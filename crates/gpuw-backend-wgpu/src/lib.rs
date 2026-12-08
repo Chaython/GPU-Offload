@@ -45,9 +45,9 @@ pub struct F32KernelJob<'a> {
 }
 
 struct BatchResources {
-    input: wgpu::Buffer,
+    _input: wgpu::Buffer,
     output: wgpu::Buffer,
-    params: wgpu::Buffer,
+    _params: wgpu::Buffer,
     readback: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     byte_len: u64,
@@ -371,7 +371,7 @@ impl WgpuBackend {
                 ],
             });
             resources.push((index, BatchResources {
-                input, output, params, readback, bind_group, byte_len, pipeline_key,
+                _input: input, output, _params: params, readback, bind_group, byte_len, pipeline_key,
             }));
         }
 
