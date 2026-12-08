@@ -492,26 +492,31 @@ impl WgpuBackend {
 
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
             let input = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-input"), size: byte_len,
+                label: Some("in-flight-kernel-input"),
+                size: byte_len,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let output = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-output"), size: byte_len,
+                label: Some("in-flight-kernel-output"),
+                size: byte_len,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-params"), size: uniform_len,
+                label: Some("in-flight-kernel-params"),
+                size: uniform_len,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-readback"), size: byte_len,
+                label: Some("in-flight-kernel-readback"),
+                size: byte_len,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            self.queue.write_buffer(&input, 0, bytemuck::cast_slice(job.input));
+            self.queue
+                .write_buffer(&input, 0, bytemuck::cast_slice(job.input));
             let mut padded_uniform = vec![0_u8; uniform_len as usize];
             padded_uniform[..job.uniform_data.len()].copy_from_slice(job.uniform_data);
             self.queue.write_buffer(&params, 0, &padded_uniform);
@@ -522,21 +527,33 @@ impl WgpuBackend {
                 label: Some("in-flight-kernel-bind-group"),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: input.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: output.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
                 ],
             });
             readbacks.push(Some((readback, job.input.len())));
             resources.push(Some((input, output, params, bind_group)));
         }
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("in-flight-kernel-encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("in-flight-kernel-encoder"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("in-flight-kernel-pass"), timestamp_writes: None,
+                label: Some("in-flight-kernel-pass"),
+                timestamp_writes: None,
             });
             for (job, resource) in jobs.iter().zip(&resources) {
                 if let Some((_, _, _, bind_group)) = resource {
@@ -557,31 +574,39 @@ impl WgpuBackend {
         let submission_index = self.queue.submit(Some(encoder.finish()));
         // Keep all resources referenced by the submission alive until the queue owns it.
         drop(resources);
-        Ok(PendingF32KernelBatch { submission_index, readbacks })
+        Ok(PendingF32KernelBatch {
+            submission_index,
+            readbacks,
+        })
     }
 
     /// Wait for a previously submitted batch and collect its outputs in job order.
-    pub fn read_f32_kernels(
-        &self,
-        pending: PendingF32KernelBatch,
-    ) -> Result<Vec<Vec<f32>>> {
+    pub fn read_f32_kernels(&self, pending: PendingF32KernelBatch) -> Result<Vec<Vec<f32>>> {
         let mut mapped = Vec::new();
         let (tx, rx) = std::sync::mpsc::channel();
-        let active_count = pending.readbacks.iter().filter(|item| item.is_some()).count();
+        let active_count = pending
+            .readbacks
+            .iter()
+            .filter(|item| item.is_some())
+            .count();
         for (index, item) in pending.readbacks.iter().enumerate() {
             if let Some((buffer, elements)) = item {
                 let tx = tx.clone();
                 let byte_len = (*elements * std::mem::size_of::<f32>()) as u64;
-                buffer.slice(..byte_len).map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = tx.send((index, result));
-                });
+                buffer
+                    .slice(..byte_len)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let _ = tx.send((index, result));
+                    });
             }
         }
         drop(tx);
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: pending.submission_index,
-            timeout: None,
-        }).context("GPU pending batch poll failed")?;
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: pending.submission_index,
+                timeout: None,
+            })
+            .context("GPU pending batch poll failed")?;
 
         let mut outputs = vec![Vec::new(); pending.readbacks.len()];
         for _ in 0..active_count {
@@ -590,9 +615,13 @@ impl WgpuBackend {
             mapped.push(index);
         }
         for index in mapped {
-            let (buffer, elements) = pending.readbacks[index].as_ref().expect("mapped buffer exists");
+            let (buffer, elements) = pending.readbacks[index]
+                .as_ref()
+                .expect("mapped buffer exists");
             let byte_len = (*elements * std::mem::size_of::<f32>()) as u64;
-            let view = buffer.slice(..byte_len).get_mapped_range()
+            let view = buffer
+                .slice(..byte_len)
+                .get_mapped_range()
                 .context("GPU pending readback range failed")?;
             outputs[index] = bytemuck::cast_slice::<u8, f32>(&view).to_vec();
             drop(view);
