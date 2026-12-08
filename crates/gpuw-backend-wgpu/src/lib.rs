@@ -581,39 +581,84 @@ impl WgpuBackend {
     }
 
     /// Wait for a previously submitted batch and collect its outputs in job order.
+    ///
+    /// This convenience method blocks the calling thread. Async applications should use
+    /// `read_f32_kernels_async` so the executor can schedule other work while the GPU runs.
     pub fn read_f32_kernels(&self, pending: PendingF32KernelBatch) -> Result<Vec<Vec<f32>>> {
-        let mut mapped = Vec::new();
-        let (tx, rx) = std::sync::mpsc::channel();
+        pollster::block_on(self.read_f32_kernels_async(pending))
+    }
+
+    /// Asynchronously wait for a submitted batch and collect its outputs in job order.
+    ///
+    /// The future drives wgpu's non-blocking device poll and yields while GPU work is pending.
+    /// It does not occupy a thread waiting for the submission to finish.
+    pub async fn read_f32_kernels_async(
+        &self,
+        pending: PendingF32KernelBatch,
+    ) -> Result<Vec<Vec<f32>>> {
+        use std::future::poll_fn;
+        use std::sync::{Arc, Mutex};
+        use std::task::Waker;
+
         let active_count = pending
             .readbacks
             .iter()
             .filter(|item| item.is_some())
             .count();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = Arc::new(Mutex::new(None::<Waker>));
+
         for (index, item) in pending.readbacks.iter().enumerate() {
             if let Some((buffer, elements)) = item {
                 let tx = tx.clone();
+                let callback_waker = Arc::clone(&waker);
                 let byte_len = (*elements * std::mem::size_of::<f32>()) as u64;
                 buffer
                     .slice(..byte_len)
                     .map_async(wgpu::MapMode::Read, move |result| {
                         let _ = tx.send((index, result));
+                        if let Some(waker) = callback_waker
+                            .lock()
+                            .expect("GPU readback waker mutex poisoned")
+                            .take()
+                        {
+                            waker.wake();
+                        }
                     });
             }
         }
         drop(tx);
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: pending.submission_index,
-                timeout: None,
-            })
-            .context("GPU pending batch poll failed")?;
 
-        let mut outputs = vec![Vec::new(); pending.readbacks.len()];
-        for _ in 0..active_count {
-            let (index, result) = rx.recv().context("GPU pending readback callback dropped")?;
-            result.context("GPU pending readback mapping failed")?;
+        let mut mapped = Vec::with_capacity(active_count);
+        while mapped.len() < active_count {
+            let (index, result) = poll_fn(|context| {
+                *waker.lock().expect("GPU readback waker mutex poisoned") =
+                    Some(context.waker().clone());
+
+                if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
+                    return std::task::Poll::Ready(Err(anyhow::anyhow!(
+                        "GPU pending batch poll failed: {error}"
+                    )));
+                }
+
+                match rx.try_recv() {
+                    Ok((index, result)) => std::task::Poll::Ready(
+                        result.context("GPU pending readback mapping failed")
+                            .map(|()| index),
+                    ),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => std::task::Poll::Pending,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        std::task::Poll::Ready(Err(anyhow::anyhow!(
+                            "GPU pending readback callback channel disconnected"
+                        )))
+                    }
+                }
+            })
+            .await?;
             mapped.push(index);
         }
+
+        let mut outputs = vec![Vec::new(); pending.readbacks.len()];
         for index in mapped {
             let (buffer, elements) = pending.readbacks[index]
                 .as_ref()
