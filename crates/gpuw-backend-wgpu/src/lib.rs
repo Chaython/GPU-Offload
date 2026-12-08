@@ -984,11 +984,13 @@ mod tests {
         assert!(InFlightPermit::try_acquire(
             Arc::clone(&counter),
             Arc::clone(&bytes_counter),
-            2,
+            3,
             100,
             30,
         )
         .is_err());
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 80);
 
         drop(first);
         assert_eq!(counter.load(Ordering::Acquire), 1);
