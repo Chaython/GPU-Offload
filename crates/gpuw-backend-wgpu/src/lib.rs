@@ -944,7 +944,6 @@ impl WgpuBackend {
         let submission_pool = Arc::clone(&self.submission_pool);
         let pool_limit = Arc::clone(&self.max_submission_pool_bytes);
         self.queue.on_submitted_work_done(move || {
-            drop(completion_permit);
             let Ok(mut pool) = submission_pool.lock() else {
                 return;
             };
@@ -964,6 +963,9 @@ impl WgpuBackend {
                     pool.push(buffers);
                 }
             }
+            // Release the in-flight reservation only after returned buffers are
+            // either retained by the pool or dropped because the pool is full.
+            drop(completion_permit);
         });
         // Readback buffers remain owned by PendingF32KernelBatch until collection or drop.
         Ok(PendingF32KernelBatch {
