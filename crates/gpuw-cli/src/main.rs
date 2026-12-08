@@ -246,6 +246,15 @@ fn main() -> Result<()> {
                     backend.readback_pool_bytes(),
                     backend.max_readback_pool_bytes()
                 );
+                println!(
+                    "reusable GPU buffers retained: {} bytes",
+                    backend.retained_buffer_bytes()
+                );
+                println!(
+                    "pending GPU reservations after collection: {} batches, {} bytes",
+                    backend.in_flight_batch_count(),
+                    backend.in_flight_bytes()
+                );
                 println!("timings include uploads, dispatch, synchronization and readback");
             }
             #[cfg(not(feature = "gpu"))]
