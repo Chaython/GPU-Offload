@@ -34,6 +34,9 @@ enum Command {
         /// Number of timed repetitions after warm-up.
         #[arg(long, default_value_t = 5)]
         iterations: usize,
+        /// Maximum split-phase batches submitted before collecting results.
+        #[arg(long, default_value_t = 3)]
+        in_flight: usize,
     },
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
@@ -111,9 +114,10 @@ fn main() -> Result<()> {
             jobs,
             elements,
             iterations,
+            in_flight,
         } => {
-            if jobs == 0 || iterations == 0 {
-                bail!("Jobs and iterations must be at least 1");
+            if jobs == 0 || iterations == 0 || in_flight == 0 {
+                bail!("Jobs, iterations and in-flight batches must be at least 1");
             }
             if elements > u32::MAX as usize {
                 bail!("Element count exceeds the shader indexing limit");
@@ -148,6 +152,10 @@ fn main() -> Result<()> {
                 }
                 let warm_batch = backend.run_f32_kernels(&batch_jobs)?;
                 verify_square_output(&warm_batch[0], &input)?;
+                backend.set_max_in_flight_batches(in_flight)?;
+                let warm_pending = backend.submit_f32_kernels(&batch_jobs)?;
+                let warm_outputs = backend.read_f32_kernels(warm_pending)?;
+                verify_square_output(&warm_outputs[0], &input)?;
 
                 let single_start = Instant::now();
                 for _ in 0..iterations {
@@ -172,6 +180,27 @@ fn main() -> Result<()> {
                     }
                 }
                 let batch_elapsed = batch_start.elapsed();
+
+                // Queue several independent submissions before collecting any result.
+                // This measures split-phase overlap without exceeding the configured
+                // in-flight limit or allowing unbounded pending allocations.
+                let split_start = Instant::now();
+                let mut completed_batches = 0usize;
+                while completed_batches < iterations {
+                    let wave_size = in_flight.min(iterations - completed_batches);
+                    let mut pending = Vec::with_capacity(wave_size);
+                    for _ in 0..wave_size {
+                        pending.push(backend.submit_f32_kernels(&batch_jobs)?);
+                    }
+                    for submission in pending {
+                        let outputs = backend.read_f32_kernels(submission)?;
+                        for output in &outputs {
+                            verify_square_output(output, &input)?;
+                        }
+                    }
+                    completed_batches += wave_size;
+                }
+                let split_elapsed = split_start.elapsed();
 
                 let total_dispatches = jobs * iterations;
                 println!("adapter: {}", backend.adapter_name());
@@ -198,11 +227,24 @@ fn main() -> Result<()> {
                     "batch speedup: {:.2}x",
                     single_elapsed.as_secs_f64() / batch_elapsed.as_secs_f64()
                 );
+                println!(
+                    "split-phase batches total: {:.3} ms",
+                    split_elapsed.as_secs_f64() * 1000.0
+                );
+                println!(
+                    "split-phase per dispatch: {:.3} ms",
+                    split_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64
+                );
+                println!(
+                    "split-phase speedup vs single calls: {:.2}x",
+                    single_elapsed.as_secs_f64() / split_elapsed.as_secs_f64()
+                );
+                println!("max split-phase batches in flight: {in_flight}");
                 println!("timings include uploads, dispatch, synchronization and readback");
             }
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (jobs, elements, iterations);
+                let _ = (jobs, elements, iterations, in_flight);
                 bail!("Batch benchmarking requires --features gpu");
             }
         }
