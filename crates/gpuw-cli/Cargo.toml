@@ -6,10 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 [features]
 default = []
-gpu = ["dep:gpuw-backend-wgpu"]
+gpu = ["dep:gpuw-backend-wgpu", "dep:bytemuck"]
 [dependencies]
 anyhow.workspace = true
-bytemuck.workspace = true
+bytemuck = { workspace = true, optional = true }
 clap.workspace = true
 gpuw-core = { path = "../gpuw-core" }
 gpuw-backend-wgpu = { path = "../gpuw-backend-wgpu", optional = true }
