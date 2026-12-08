@@ -514,7 +514,7 @@ impl WgpuBackend {
     ) -> Result<PendingF32KernelBatch> {
         let active_count = jobs.iter().filter(|job| !job.input.is_empty()).count();
         if active_count == 0 {
-            return Ok(PendingF32KernelBatch { readbacks: vec![None; jobs.len()], _permit: None });
+            return Ok(PendingF32KernelBatch { readbacks: std::iter::repeat_with(|| None).take(jobs.len()).collect(), _permit: None });
         }
 
         // Validate the full batch before acquiring a slot or allocating GPU resources.
