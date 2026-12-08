@@ -62,6 +62,14 @@ fn best_fit_buffer_index(
         .map(|(index, _)| index)
 }
 
+struct SubmissionBuffers {
+    capacity_bytes: u64,
+    uniform_capacity: u64,
+    input: wgpu::Buffer,
+    output: wgpu::Buffer,
+    params: wgpu::Buffer,
+}
+
 struct BatchSlot {
     capacity_bytes: u64,
     uniform_capacity: u64,
@@ -171,6 +179,8 @@ pub struct WgpuBackend {
     in_flight_bytes: Arc<AtomicU64>,
     readback_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
     max_readback_pool_bytes: u64,
+    submission_pool: Arc<Mutex<Vec<SubmissionBuffers>>>,
+    max_submission_pool_bytes: Arc<AtomicU64>,
 }
 
 impl WgpuBackend {
@@ -219,6 +229,8 @@ impl WgpuBackend {
             in_flight_bytes: Arc::new(AtomicU64::new(0)),
             readback_pool: Arc::new(Mutex::new(Vec::new())),
             max_readback_pool_bytes: 64 * 1024 * 1024,
+            submission_pool: Arc::new(Mutex::new(Vec::new())),
+            max_submission_pool_bytes: Arc::new(AtomicU64::new(64 * 1024 * 1024)),
         })
     }
 
@@ -312,6 +324,34 @@ impl WgpuBackend {
         })
     }
 
+    /// Set the maximum capacity retained by completed split-phase submission buffers.
+    ///
+    /// The default is 64 MiB. Lowering the limit immediately evicts available buffers;
+    /// buffers in use by submitted work are checked against the limit when returned.
+    pub fn set_max_submission_pool_bytes(&mut self, limit: u64) {
+        self.max_submission_pool_bytes.store(limit, Ordering::Release);
+        if let Ok(mut pool) = self.submission_pool.lock() {
+            let mut retained = pool.iter().fold(0_u64, |total, buffers| {
+                total.saturating_add(buffers.capacity_bytes.saturating_mul(2))
+                    .saturating_add(buffers.uniform_capacity)
+            });
+            while retained > limit {
+                let Some(buffers) = pool.pop() else { break; };
+                retained = retained.saturating_sub(
+                    buffers.capacity_bytes.saturating_mul(2).saturating_add(buffers.uniform_capacity)
+                );
+            }
+        }
+    }
+
+    /// Return the capacity of currently available split-phase submission buffers.
+    pub fn submission_pool_bytes(&self) -> u64 {
+        self.submission_pool.lock().map_or(0, |pool| pool.iter().fold(0_u64, |total, buffers| {
+            total.saturating_add(buffers.capacity_bytes.saturating_mul(2))
+                .saturating_add(buffers.uniform_capacity)
+        }))
+    }
+
     /// Return the estimated capacity of buffers retained by the reusable memory pools.
     ///
     /// This includes single-kernel scratch buffers, synchronous batch slots, and available
@@ -325,12 +365,13 @@ impl WgpuBackend {
                 .saturating_mul(3)
                 .saturating_add(buffers.params.size())
         });
+        let pooled_submission_bytes = self.submission_pool_bytes();
         let pooled_readback_bytes = self.readback_pool.lock().map_or(0, |pool| {
             pool.iter()
                 .fold(0_u64, |total, buffer| total.saturating_add(buffer.size()))
         });
         self.batch_slots.iter().fold(
-            scratch_bytes.saturating_add(pooled_readback_bytes),
+            scratch_bytes.saturating_add(pooled_readback_bytes).saturating_add(pooled_submission_bytes),
             |total, slot| {
                 total.saturating_add(
                     slot.capacity_bytes
@@ -353,6 +394,9 @@ impl WgpuBackend {
         self.scratch = None;
         self.batch_slots.clear();
         if let Ok(mut pool) = self.readback_pool.lock() {
+            pool.clear();
+        }
+        if let Ok(mut pool) = self.submission_pool.lock() {
             pool.clear();
         }
         released
@@ -762,24 +806,40 @@ impl WgpuBackend {
             }
             let byte_len = std::mem::size_of_val(job.input) as u64;
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
-            let input = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-input"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+            let pooled = {
+                let mut pool = self.submission_pool.lock()
+                    .map_err(|_| anyhow::anyhow!("GPU submission pool mutex poisoned"))?;
+                let index = pool.iter().enumerate()
+                    .filter(|(_, item)| item.capacity_bytes >= byte_len && item.uniform_capacity >= uniform_len)
+                    .min_by_key(|(_, item)| item.capacity_bytes.saturating_mul(2).saturating_add(item.uniform_capacity))
+                    .map(|(index, _)| index);
+                index.map(|index| pool.swap_remove(index))
+            };
+            let buffers = pooled.unwrap_or_else(|| SubmissionBuffers {
+                capacity_bytes: byte_len,
+                uniform_capacity: uniform_len,
+                input: self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("pooled-in-flight-kernel-input"),
+                    size: byte_len,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                output: self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("pooled-in-flight-kernel-output"),
+                    size: byte_len,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                params: self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("pooled-in-flight-kernel-params"),
+                    size: uniform_len,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
             });
-            let output = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-output"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-params"),
-                size: uniform_len,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let input = &buffers.input;
+            let output = &buffers.output;
+            let params = &buffers.params;
             let readback = {
                 let mut pool = self
                     .readback_pool
@@ -823,7 +883,7 @@ impl WgpuBackend {
                 ],
             });
             readbacks.push(Some((readback, job.input.len())));
-            resources.push(Some((input, output, params, bind_group)));
+            resources.push(Some((buffers, bind_group)));
         }
 
         let mut encoder = self
@@ -837,7 +897,7 @@ impl WgpuBackend {
                 timestamp_writes: None,
             });
             for (job, resource) in jobs.iter().zip(&resources) {
-                if let Some((_, _, _, bind_group)) = resource {
+                if let Some((_, bind_group)) = resource {
                     let key = (job.shader_source.to_owned(), job.entry_point.to_owned());
                     let pipeline = self.pipelines.get(&key).expect("pipeline remains cached");
                     pass.set_pipeline(pipeline);
@@ -847,9 +907,9 @@ impl WgpuBackend {
             }
         }
         for ((job, resource), readback) in jobs.iter().zip(&resources).zip(&readbacks) {
-            if let (Some((_, output, _, _)), Some((readback, _))) = (resource, readback) {
+            if let (Some((buffers, _)), Some((readback, _))) = (resource, readback) {
                 let byte_len = std::mem::size_of_val(job.input) as u64;
-                encoder.copy_buffer_to_buffer(output, 0, readback, 0, byte_len);
+                encoder.copy_buffer_to_buffer(&buffers.output, 0, readback, 0, byte_len);
             }
         }
         self.queue.submit(Some(encoder.finish()));
@@ -859,11 +919,26 @@ impl WgpuBackend {
         // the original commands are still executing.
         let permit = Arc::new(permit);
         let completion_permit = Arc::clone(&permit);
-        self.queue
-            .on_submitted_work_done(move || drop(completion_permit));
-        // The queue now owns references to submitted resources; readback buffers remain
-        // owned by PendingF32KernelBatch until collection or drop.
-        drop(resources);
+        let submission_pool = Arc::clone(&self.submission_pool);
+        let pool_limit = Arc::clone(&self.max_submission_pool_bytes);
+        self.queue.on_submitted_work_done(move || {
+            drop(completion_permit);
+            let Ok(mut pool) = submission_pool.lock() else { return; };
+            for resource in resources.into_iter().flatten() {
+                let (buffers, bind_group) = resource;
+                drop(bind_group);
+                let bytes = buffers.capacity_bytes.saturating_mul(2)
+                    .saturating_add(buffers.uniform_capacity);
+                let retained = pool.iter().fold(0_u64, |total, item| {
+                    total.saturating_add(item.capacity_bytes.saturating_mul(2))
+                        .saturating_add(item.uniform_capacity)
+                });
+                if can_retain_buffer(retained, bytes, pool_limit.load(Ordering::Acquire)) {
+                    pool.push(buffers);
+                }
+            }
+        });
+        // Readback buffers remain owned by PendingF32KernelBatch until collection or drop.
         Ok(PendingF32KernelBatch {
             readbacks,
             readback_pool: Arc::clone(&self.readback_pool),
