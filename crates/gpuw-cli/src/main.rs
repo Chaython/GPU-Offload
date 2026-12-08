@@ -107,7 +107,11 @@ fn main() -> Result<()> {
                 bail!("GPU kernel execution requires --features gpu");
             }
         }
-        Command::BenchBatch { jobs, elements, iterations } => {
+        Command::BenchBatch {
+            jobs,
+            elements,
+            iterations,
+        } => {
             if jobs == 0 || iterations == 0 {
                 bail!("Jobs and iterations must be at least 1");
             }
@@ -135,8 +139,11 @@ fn main() -> Result<()> {
                 // Warm each path so compilation and initial buffer growth are excluded.
                 for job in &batch_jobs {
                     let _ = backend.run_f32_kernel(
-                        job.shader_source, job.entry_point, job.input,
-                        job.uniform_data, job.workgroups_x,
+                        job.shader_source,
+                        job.entry_point,
+                        job.input,
+                        job.uniform_data,
+                        job.workgroups_x,
                     )?;
                 }
                 let warm_batch = backend.run_f32_kernels(&batch_jobs)?;
@@ -146,8 +153,11 @@ fn main() -> Result<()> {
                 for _ in 0..iterations {
                     for job in &batch_jobs {
                         let output = backend.run_f32_kernel(
-                            job.shader_source, job.entry_point, job.input,
-                            job.uniform_data, job.workgroups_x,
+                            job.shader_source,
+                            job.entry_point,
+                            job.input,
+                            job.uniform_data,
+                            job.workgroups_x,
                         )?;
                         verify_square_output(&output, &input)?;
                     }
@@ -168,14 +178,26 @@ fn main() -> Result<()> {
                 println!("jobs per batch: {jobs}");
                 println!("elements per job: {elements}");
                 println!("iterations: {iterations} (+ warm-up)");
-                println!("single calls total: {:.3} ms", single_elapsed.as_secs_f64() * 1000.0);
-                println!("single calls per dispatch: {:.3} ms",
-                    single_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64);
-                println!("pooled batches total: {:.3} ms", batch_elapsed.as_secs_f64() * 1000.0);
-                println!("pooled batch per dispatch: {:.3} ms",
-                    batch_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64);
-                println!("batch speedup: {:.2}x",
-                    single_elapsed.as_secs_f64() / batch_elapsed.as_secs_f64());
+                println!(
+                    "single calls total: {:.3} ms",
+                    single_elapsed.as_secs_f64() * 1000.0
+                );
+                println!(
+                    "single calls per dispatch: {:.3} ms",
+                    single_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64
+                );
+                println!(
+                    "pooled batches total: {:.3} ms",
+                    batch_elapsed.as_secs_f64() * 1000.0
+                );
+                println!(
+                    "pooled batch per dispatch: {:.3} ms",
+                    batch_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64
+                );
+                println!(
+                    "batch speedup: {:.2}x",
+                    single_elapsed.as_secs_f64() / batch_elapsed.as_secs_f64()
+                );
                 println!("timings include uploads, dispatch, synchronization and readback");
             }
             #[cfg(not(feature = "gpu"))]
@@ -278,13 +300,18 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-
 #[cfg(feature = "gpu")]
 fn verify_square_output(output: &[f32], input: &[f32]) -> Result<()> {
     if output.len() != input.len() {
-        bail!("Output length mismatch: expected {}, got {}", input.len(), output.len());
+        bail!(
+            "Output length mismatch: expected {}, got {}",
+            input.len(),
+            output.len()
+        );
     }
-    let max_error = output.iter().zip(input)
+    let max_error = output
+        .iter()
+        .zip(input)
         .map(|(actual, value)| (actual - value * value).abs())
         .fold(0.0_f32, f32::max);
     if max_error > 1.0e-4 {
