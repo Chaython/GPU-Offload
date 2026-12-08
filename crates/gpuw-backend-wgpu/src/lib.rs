@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -66,16 +66,24 @@ pub struct PendingF32KernelBatch {
 
 struct InFlightPermit {
     counter: Arc<AtomicUsize>,
+    bytes_counter: Arc<AtomicU64>,
+    reserved_bytes: u64,
 }
 
 impl InFlightPermit {
-    fn try_acquire(counter: Arc<AtomicUsize>, limit: usize) -> Result<Self> {
+    fn try_acquire(
+        counter: Arc<AtomicUsize>,
+        bytes_counter: Arc<AtomicU64>,
+        count_limit: usize,
+        byte_limit: u64,
+        reserved_bytes: u64,
+    ) -> Result<Self> {
         let mut current = counter.load(Ordering::Acquire);
         loop {
-            if current >= limit {
+            if current >= count_limit {
                 bail!(
                     "Maximum in-flight GPU batches reached ({}); collect or drop a pending batch before submitting more work",
-                    limit
+                    count_limit
                 );
             }
             match counter.compare_exchange_weak(
@@ -84,8 +92,34 @@ impl InFlightPermit {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Ok(Self { counter }),
+                Ok(_) => break,
                 Err(observed) => current = observed,
+            }
+        }
+
+        let mut current_bytes = bytes_counter.load(Ordering::Acquire);
+        loop {
+            let Some(next_bytes) = current_bytes.checked_add(reserved_bytes) else {
+                counter.fetch_sub(1, Ordering::AcqRel);
+                bail!("in-flight GPU memory accounting overflow");
+            };
+            if next_bytes > byte_limit {
+                counter.fetch_sub(1, Ordering::AcqRel);
+                bail!(
+                    "In-flight GPU buffer budget exceeded: requesting {} bytes with {} of {} bytes already reserved",
+                    reserved_bytes,
+                    current_bytes,
+                    byte_limit
+                );
+            }
+            match bytes_counter.compare_exchange_weak(
+                current_bytes,
+                next_bytes,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(Self { counter, bytes_counter, reserved_bytes }),
+                Err(observed) => current_bytes = observed,
             }
         }
     }
@@ -93,6 +127,7 @@ impl InFlightPermit {
 
 impl Drop for InFlightPermit {
     fn drop(&mut self) {
+        self.bytes_counter.fetch_sub(self.reserved_bytes, Ordering::AcqRel);
         self.counter.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -107,6 +142,8 @@ pub struct WgpuBackend {
     bind_groups: HashMap<(String, String), wgpu::BindGroup>,
     max_in_flight_batches: usize,
     in_flight_batches: Arc<AtomicUsize>,
+    max_in_flight_bytes: u64,
+    in_flight_bytes: Arc<AtomicU64>,
 }
 
 impl WgpuBackend {
@@ -151,6 +188,8 @@ impl WgpuBackend {
             bind_groups: HashMap::new(),
             max_in_flight_batches: 3,
             in_flight_batches: Arc::new(AtomicUsize::new(0)),
+            max_in_flight_bytes: 256 * 1024 * 1024,
+            in_flight_bytes: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -182,6 +221,28 @@ impl WgpuBackend {
     /// Return the number of submitted batches not yet collected or dropped.
     pub fn in_flight_batch_count(&self) -> usize {
         self.in_flight_batches.load(Ordering::Acquire)
+    }
+
+    /// Set the maximum estimated GPU buffer memory reserved by pending batches.
+    pub fn set_max_in_flight_bytes(&mut self, limit: u64) -> Result<()> {
+        if limit == 0 {
+            bail!("max in-flight GPU bytes must be greater than zero");
+        }
+        let active = self.in_flight_bytes.load(Ordering::Acquire);
+        if limit < active {
+            bail!(
+                "cannot set in-flight GPU byte limit to {} while {} bytes are reserved",
+                limit,
+                active
+            );
+        }
+        self.max_in_flight_bytes = limit;
+        Ok(())
+    }
+
+    /// Return the estimated GPU buffer bytes reserved by pending submissions.
+    pub fn in_flight_bytes(&self) -> u64 {
+        self.in_flight_bytes.load(Ordering::Acquire)
     }
 
     /// Execute the built-in affine transform, retaining GPU allocations between calls.
@@ -392,6 +453,14 @@ impl WgpuBackend {
             if job.workgroups_x > limits.max_compute_workgroups_per_dimension {
                 bail!("workgroups_x exceeds the device dispatch limit");
             }
+            let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
+            let job_bytes = byte_len
+                .checked_mul(3)
+                .and_then(|bytes| bytes.checked_add(uniform_len))
+                .context("in-flight GPU buffer size accounting overflow")?;
+            reserved_bytes = reserved_bytes
+                .checked_add(job_bytes)
+                .context("in-flight GPU batch size accounting overflow")?;
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
         }
 
@@ -532,7 +601,8 @@ impl WgpuBackend {
             });
         }
 
-        // Validate the full batch before acquiring a slot or allocating GPU resources.
+        // Validate the full batch and account for per-submission buffer allocations.
+        let mut reserved_bytes = 0_u64;
         for job in jobs {
             if job.input.is_empty() {
                 continue;
@@ -562,7 +632,10 @@ impl WgpuBackend {
 
         let permit = InFlightPermit::try_acquire(
             Arc::clone(&self.in_flight_batches),
+            Arc::clone(&self.in_flight_bytes),
             self.max_in_flight_batches,
+            self.max_in_flight_bytes,
+            reserved_bytes,
         )?;
         let mut readbacks = Vec::with_capacity(jobs.len());
         let mut resources = Vec::with_capacity(jobs.len());
@@ -890,22 +963,41 @@ impl WgpuBackend {
 mod tests {
     use super::InFlightPermit;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     #[test]
     fn in_flight_permits_enforce_limit_and_release_on_drop() {
         let counter = Arc::new(AtomicUsize::new(0));
-        let first = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
-        let second = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
+        let bytes_counter = Arc::new(AtomicU64::new(0));
+        let acquire = || InFlightPermit::try_acquire(
+            Arc::clone(&counter),
+            Arc::clone(&bytes_counter),
+            2,
+            100,
+            40,
+        );
+        let first = acquire().unwrap();
+        let second = acquire().unwrap();
         assert_eq!(counter.load(Ordering::Acquire), 2);
-        assert!(InFlightPermit::try_acquire(Arc::clone(&counter), 2).is_err());
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 80);
+        assert!(acquire().is_err());
+        assert!(InFlightPermit::try_acquire(
+            Arc::clone(&counter),
+            Arc::clone(&bytes_counter),
+            2,
+            100,
+            30,
+        )
+        .is_err());
 
         drop(first);
         assert_eq!(counter.load(Ordering::Acquire), 1);
-        let third = InFlightPermit::try_acquire(Arc::clone(&counter), 2).unwrap();
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 40);
+        let third = acquire().unwrap();
         drop(second);
         drop(third);
         assert_eq!(counter.load(Ordering::Acquire), 0);
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
     }
 
     #[test]
