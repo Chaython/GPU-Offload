@@ -790,9 +790,38 @@ impl WgpuBackend {
                 bail!("workgroups_x exceeds the device dispatch limit");
             }
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
-            let job_bytes = byte_len
-                .checked_mul(3)
-                .and_then(|bytes| bytes.checked_add(uniform_len))
+            // Account for the actual capacities of reusable buffers, not only the
+            // requested length. Pool entries may be larger than this job.
+            let (submission_capacity, uniform_capacity) = {
+                let pool = self
+                    .submission_pool
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("GPU submission pool mutex poisoned"))?;
+                pool.iter()
+                    .filter(|item| {
+                        item.capacity_bytes >= byte_len && item.uniform_capacity >= uniform_len
+                    })
+                    .min_by_key(|item| {
+                        item.capacity_bytes
+                            .saturating_mul(2)
+                            .saturating_add(item.uniform_capacity)
+                    })
+                    .map(|item| (item.capacity_bytes, item.uniform_capacity))
+                    .unwrap_or((byte_len, uniform_len))
+            };
+            let readback_capacity = {
+                let pool = self
+                    .readback_pool
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
+                best_fit_buffer_index(pool.iter().map(wgpu::Buffer::size), byte_len)
+                    .map(|index| pool[index].size())
+                    .unwrap_or(byte_len)
+            };
+            let job_bytes = submission_capacity
+                .checked_mul(2)
+                .and_then(|bytes| bytes.checked_add(uniform_capacity))
+                .and_then(|bytes| bytes.checked_add(readback_capacity))
                 .context("in-flight GPU buffer size accounting overflow")?;
             reserved_bytes = reserved_bytes
                 .checked_add(job_bytes)
