@@ -25,6 +25,16 @@ enum Command {
         #[arg(long, default_value_t = 256)]
         workgroup_size: u32,
     },
+    BenchBatch {
+        /// Number of independent jobs in each batch.
+        #[arg(long, default_value_t = 8)]
+        jobs: usize,
+        #[arg(long, default_value_t = 262_144)]
+        elements: usize,
+        /// Number of timed repetitions after warm-up.
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
+    },
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
         target: Target,
@@ -95,6 +105,83 @@ fn main() -> Result<()> {
             {
                 let _ = (shader, entry, elements, workgroup_size);
                 bail!("GPU kernel execution requires --features gpu");
+            }
+        }
+        Command::BenchBatch { jobs, elements, iterations } => {
+            if jobs == 0 || iterations == 0 {
+                bail!("Jobs and iterations must be at least 1");
+            }
+            if elements > u32::MAX as usize {
+                bail!("Element count exceeds the shader indexing limit");
+            }
+            #[cfg(feature = "gpu")]
+            {
+                let shader = include_str!("../../../examples/square.wgsl");
+                let input = make_input(elements);
+                let uniform = [elements as u32, 0, 0, 0];
+                let uniform_bytes = bytemuck::cast_slice(&uniform);
+                let workgroups = (elements as u32).div_ceil(256);
+                let mut backend = gpuw_backend_wgpu::WgpuBackend::new()?;
+                let batch_jobs: Vec<_> = (0..jobs)
+                    .map(|_| gpuw_backend_wgpu::F32KernelJob {
+                        shader_source: shader,
+                        entry_point: "main",
+                        input: &input,
+                        uniform_data: uniform_bytes,
+                        workgroups_x: workgroups,
+                    })
+                    .collect();
+
+                // Warm each path so compilation and initial buffer growth are excluded.
+                for job in &batch_jobs {
+                    let _ = backend.run_f32_kernel(
+                        job.shader_source, job.entry_point, job.input,
+                        job.uniform_data, job.workgroups_x,
+                    )?;
+                }
+                let warm_batch = backend.run_f32_kernels(&batch_jobs)?;
+                verify_square_output(&warm_batch[0], &input)?;
+
+                let single_start = Instant::now();
+                for _ in 0..iterations {
+                    for job in &batch_jobs {
+                        let output = backend.run_f32_kernel(
+                            job.shader_source, job.entry_point, job.input,
+                            job.uniform_data, job.workgroups_x,
+                        )?;
+                        verify_square_output(&output, &input)?;
+                    }
+                }
+                let single_elapsed = single_start.elapsed();
+
+                let batch_start = Instant::now();
+                for _ in 0..iterations {
+                    let outputs = backend.run_f32_kernels(&batch_jobs)?;
+                    for output in &outputs {
+                        verify_square_output(output, &input)?;
+                    }
+                }
+                let batch_elapsed = batch_start.elapsed();
+
+                let total_dispatches = jobs * iterations;
+                println!("adapter: {}", backend.adapter_name());
+                println!("jobs per batch: {jobs}");
+                println!("elements per job: {elements}");
+                println!("iterations: {iterations} (+ warm-up)");
+                println!("single calls total: {:.3} ms", single_elapsed.as_secs_f64() * 1000.0);
+                println!("single calls per dispatch: {:.3} ms",
+                    single_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64);
+                println!("pooled batches total: {:.3} ms", batch_elapsed.as_secs_f64() * 1000.0);
+                println!("pooled batch per dispatch: {:.3} ms",
+                    batch_elapsed.as_secs_f64() * 1000.0 / total_dispatches as f64);
+                println!("batch speedup: {:.2}x",
+                    single_elapsed.as_secs_f64() / batch_elapsed.as_secs_f64());
+                println!("timings include uploads, dispatch, synchronization and readback");
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (jobs, elements, iterations);
+                bail!("Batch benchmarking requires --features gpu");
             }
         }
         Command::Bench {
@@ -187,6 +274,21 @@ fn main() -> Result<()> {
             println!("average: {:.3} ms", total_ms / iterations as f64);
             println!("max error: {max_error:.8}");
         }
+    }
+    Ok(())
+}
+
+
+#[cfg(feature = "gpu")]
+fn verify_square_output(output: &[f32], input: &[f32]) -> Result<()> {
+    if output.len() != input.len() {
+        bail!("Output length mismatch: expected {}, got {}", input.len(), output.len());
+    }
+    let max_error = output.iter().zip(input)
+        .map(|(actual, value)| (actual - value * value).abs())
+        .fold(0.0_f32, f32::max);
+    if max_error > 1.0e-4 {
+        bail!("Square kernel verification failed: max error {max_error}");
     }
     Ok(())
 }
