@@ -43,14 +43,14 @@ pub struct F32KernelJob<'a> {
     pub workgroups_x: u32,
 }
 
-struct BatchResources {
-    _input: wgpu::Buffer,
+struct BatchSlot {
+    capacity_bytes: u64,
+    uniform_capacity: u64,
+    input: wgpu::Buffer,
     output: wgpu::Buffer,
-    _params: wgpu::Buffer,
+    params: wgpu::Buffer,
     readback: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    byte_len: u64,
-    pipeline_key: (String, String),
+    bind_groups: HashMap<(String, String), wgpu::BindGroup>,
 }
 
 pub struct WgpuBackend {
@@ -58,6 +58,7 @@ pub struct WgpuBackend {
     queue: wgpu::Queue,
     adapter_name: String,
     scratch: Option<ScratchBuffers>,
+    batch_slots: Vec<BatchSlot>,
     pipelines: HashMap<(String, String), wgpu::ComputePipeline>,
     bind_groups: HashMap<(String, String), wgpu::BindGroup>,
 }
@@ -99,6 +100,7 @@ impl WgpuBackend {
             queue,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
             scratch: None,
+            batch_slots: Vec::new(),
             pipelines: HashMap::new(),
             bind_groups: HashMap::new(),
         })
@@ -285,9 +287,9 @@ impl WgpuBackend {
 
     /// Execute independent kernels in one command submission and wait/read back once.
     ///
-    /// Each job receives its own input, output and uniform buffers. Pipeline objects
-    /// remain cached by shader source and entry point. Empty inputs produce empty outputs
-    /// and are omitted from the GPU submission.
+    /// Batch slots retain their GPU buffers and bind groups between calls. A slot grows
+    /// only when a later job needs more storage; growing a slot invalidates its bind groups.
+    /// Empty inputs produce empty outputs and are omitted from the GPU submission.
     pub fn run_f32_kernels(&mut self, jobs: &[F32KernelJob<'_>]) -> Result<Vec<Vec<f32>>> {
         let mut outputs = vec![Vec::new(); jobs.len()];
 
@@ -319,83 +321,46 @@ impl WgpuBackend {
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
         }
 
-        let mut resources = Vec::with_capacity(jobs.len());
-        for (index, job) in jobs.iter().enumerate() {
+        // Prepare stable per-position slots. The same batch shape can reuse all allocations.
+        for (slot_index, job) in jobs.iter().enumerate() {
             if job.input.is_empty() {
                 continue;
             }
-
             let byte_len = std::mem::size_of_val(job.input) as u64;
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
-            let input = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("batch-input"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let output = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("batch-output"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("batch-params"),
-                size: uniform_len,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("batch-readback"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-
-            self.queue
-                .write_buffer(&input, 0, bytemuck::cast_slice(job.input));
+            self.ensure_batch_slot(slot_index, byte_len, uniform_len);
+            let slot = &mut self.batch_slots[slot_index];
+            self.queue.write_buffer(&slot.input, 0, bytemuck::cast_slice(job.input));
             let mut padded_uniform = vec![0_u8; uniform_len as usize];
             padded_uniform[..job.uniform_data.len()].copy_from_slice(job.uniform_data);
-            self.queue.write_buffer(&params, 0, &padded_uniform);
+            self.queue.write_buffer(&slot.params, 0, &padded_uniform);
 
-            let pipeline_key = (job.shader_source.to_owned(), job.entry_point.to_owned());
-            let pipeline = self
-                .pipelines
-                .get(&pipeline_key)
-                .expect("pipeline was prewarmed");
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("batch-kernel-bind-group"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: input.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: output.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            });
-            resources.push((
-                index,
-                BatchResources {
-                    _input: input,
-                    output,
-                    _params: params,
-                    readback,
-                    bind_group,
-                    byte_len,
-                    pipeline_key,
-                },
-            ));
+            let key = (job.shader_source.to_owned(), job.entry_point.to_owned());
+            if !slot.bind_groups.contains_key(&key) {
+                let pipeline = self.pipelines.get(&key).expect("pipeline was prewarmed");
+                let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cached-batch-kernel-bind-group"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: slot.input.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: slot.output.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: slot.params.as_entire_binding(),
+                        },
+                    ],
+                });
+                slot.bind_groups.insert(key, bind_group);
+            }
         }
 
-        if resources.is_empty() {
+        if jobs.iter().all(|job| job.input.is_empty()) {
             return Ok(outputs);
         }
 
@@ -409,40 +374,43 @@ impl WgpuBackend {
                 label: Some("batched-kernel-pass"),
                 timestamp_writes: None,
             });
-            for ((_, resource), job) in resources
-                .iter()
-                .zip(jobs.iter().filter(|job| !job.input.is_empty()))
-            {
-                let pipeline = self
-                    .pipelines
-                    .get(&resource.pipeline_key)
-                    .expect("pipeline remains cached for batch lifetime");
+            for (slot_index, job) in jobs.iter().enumerate() {
+                if job.input.is_empty() {
+                    continue;
+                }
+                let key = (job.shader_source.to_owned(), job.entry_point.to_owned());
+                let slot = &self.batch_slots[slot_index];
+                let pipeline = self.pipelines.get(&key).expect("pipeline remains cached");
+                let bind_group = slot.bind_groups.get(&key).expect("bind group was created");
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &resource.bind_group, &[]);
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.dispatch_workgroups(job.workgroups_x, 1, 1);
             }
         }
-        for (_, resource) in &resources {
-            encoder.copy_buffer_to_buffer(
-                &resource.output,
-                0,
-                &resource.readback,
-                0,
-                resource.byte_len,
-            );
+        for (slot_index, job) in jobs.iter().enumerate() {
+            if job.input.is_empty() {
+                continue;
+            }
+            let byte_len = std::mem::size_of_val(job.input) as u64;
+            let slot = &self.batch_slots[slot_index];
+            encoder.copy_buffer_to_buffer(&slot.output, 0, &slot.readback, 0, byte_len);
         }
         let submission_index = self.queue.submit(Some(encoder.finish()));
 
         let (tx, rx) = std::sync::mpsc::channel();
-        for (index, resource) in &resources {
+        let active_count = jobs.iter().filter(|job| !job.input.is_empty()).count();
+        for (slot_index, job) in jobs.iter().enumerate() {
+            if job.input.is_empty() {
+                continue;
+            }
             let tx = tx.clone();
-            let output_index = *index;
-            resource.readback.slice(..resource.byte_len).map_async(
-                wgpu::MapMode::Read,
-                move |result| {
-                    let _ = tx.send((output_index, result));
-                },
-            );
+            let byte_len = std::mem::size_of_val(job.input) as u64;
+            self.batch_slots[slot_index]
+                .readback
+                .slice(..byte_len)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send((slot_index, result));
+                });
         }
         drop(tx);
         self.device
@@ -452,24 +420,81 @@ impl WgpuBackend {
             })
             .context("GPU batch poll failed")?;
 
-        for _ in 0..resources.len() {
-            let (index, result) = rx.recv().context("GPU batch readback callback dropped")?;
+        for _ in 0..active_count {
+            let (slot_index, result) = rx.recv().context("GPU batch readback callback dropped")?;
             result.context("GPU batch readback mapping failed")?;
-            let resource = resources
-                .iter()
-                .find(|(resource_index, _)| *resource_index == index)
-                .expect("mapped resource belongs to this batch");
-            let mapped = resource
-                .1
+            let job = &jobs[slot_index];
+            let byte_len = std::mem::size_of_val(job.input) as u64;
+            let slot = &self.batch_slots[slot_index];
+            let mapped = slot
                 .readback
-                .slice(..resource.1.byte_len)
+                .slice(..byte_len)
                 .get_mapped_range()
                 .context("GPU batch readback range failed")?;
-            outputs[index] = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
+            outputs[slot_index] = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
             drop(mapped);
-            resource.1.readback.unmap();
+            self.batch_slots[slot_index].readback.unmap();
         }
         Ok(outputs)
+    }
+
+    fn ensure_batch_slot(
+        &mut self,
+        slot_index: usize,
+        required_bytes: u64,
+        required_uniform_bytes: u64,
+    ) {
+        while self.batch_slots.len() <= slot_index {
+            self.batch_slots.push(self.create_batch_slot(required_bytes, required_uniform_bytes));
+        }
+        let slot = &self.batch_slots[slot_index];
+        if slot.capacity_bytes >= required_bytes && slot.uniform_capacity >= required_uniform_bytes {
+            return;
+        }
+
+        let capacity_bytes = slot.capacity_bytes.max(required_bytes).next_power_of_two().max(4);
+        let uniform_capacity = slot
+            .uniform_capacity
+            .max(required_uniform_bytes)
+            .next_power_of_two()
+            .max(16);
+        self.batch_slots[slot_index] = self.create_batch_slot(capacity_bytes, uniform_capacity);
+    }
+
+    fn create_batch_slot(&self, capacity_bytes: u64, uniform_capacity: u64) -> BatchSlot {
+        let input = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pooled-batch-input"),
+            size: capacity_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let output = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pooled-batch-output"),
+            size: capacity_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pooled-batch-params"),
+            size: uniform_capacity,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pooled-batch-readback"),
+            size: capacity_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        BatchSlot {
+            capacity_bytes,
+            uniform_capacity,
+            input,
+            output,
+            params,
+            readback,
+            bind_groups: HashMap::new(),
+        }
     }
 
     fn ensure_scratch(&mut self, required_bytes: u64, required_uniform_bytes: u64) {
