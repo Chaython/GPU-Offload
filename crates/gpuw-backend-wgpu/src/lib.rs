@@ -338,7 +338,10 @@ impl WgpuBackend {
             while retained > limit {
                 let Some(buffers) = pool.pop() else { break; };
                 retained = retained.saturating_sub(
-                    buffers.capacity_bytes.saturating_mul(2).saturating_add(buffers.uniform_capacity)
+                    buffers
+                        .capacity_bytes
+                        .saturating_mul(2)
+                        .saturating_add(buffers.uniform_capacity),
                 );
             }
         }
@@ -346,10 +349,13 @@ impl WgpuBackend {
 
     /// Return the capacity of currently available split-phase submission buffers.
     pub fn submission_pool_bytes(&self) -> u64 {
-        self.submission_pool.lock().map_or(0, |pool| pool.iter().fold(0_u64, |total, buffers| {
-            total.saturating_add(buffers.capacity_bytes.saturating_mul(2))
-                .saturating_add(buffers.uniform_capacity)
-        }))
+        self.submission_pool.lock().map_or(0, |pool| {
+            pool.iter().fold(0_u64, |total, buffers| {
+                total
+                    .saturating_add(buffers.capacity_bytes.saturating_mul(2))
+                    .saturating_add(buffers.uniform_capacity)
+            })
+        })
     }
 
     /// Return the estimated capacity of buffers retained by the reusable memory pools.
@@ -371,7 +377,9 @@ impl WgpuBackend {
                 .fold(0_u64, |total, buffer| total.saturating_add(buffer.size()))
         });
         self.batch_slots.iter().fold(
-            scratch_bytes.saturating_add(pooled_readback_bytes).saturating_add(pooled_submission_bytes),
+            scratch_bytes
+                .saturating_add(pooled_readback_bytes)
+                .saturating_add(pooled_submission_bytes),
             |total, slot| {
                 total.saturating_add(
                     slot.capacity_bytes
@@ -807,11 +815,21 @@ impl WgpuBackend {
             let byte_len = std::mem::size_of_val(job.input) as u64;
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
             let pooled = {
-                let mut pool = self.submission_pool.lock()
+                let mut pool = self
+                    .submission_pool
+                    .lock()
                     .map_err(|_| anyhow::anyhow!("GPU submission pool mutex poisoned"))?;
-                let index = pool.iter().enumerate()
-                    .filter(|(_, item)| item.capacity_bytes >= byte_len && item.uniform_capacity >= uniform_len)
-                    .min_by_key(|(_, item)| item.capacity_bytes.saturating_mul(2).saturating_add(item.uniform_capacity))
+                let index = pool
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        item.capacity_bytes >= byte_len && item.uniform_capacity >= uniform_len
+                    })
+                    .min_by_key(|(_, item)| {
+                        item.capacity_bytes
+                            .saturating_mul(2)
+                            .saturating_add(item.uniform_capacity)
+                    })
                     .map(|(index, _)| index);
                 index.map(|index| pool.swap_remove(index))
             };
@@ -923,14 +941,19 @@ impl WgpuBackend {
         let pool_limit = Arc::clone(&self.max_submission_pool_bytes);
         self.queue.on_submitted_work_done(move || {
             drop(completion_permit);
-            let Ok(mut pool) = submission_pool.lock() else { return; };
+            let Ok(mut pool) = submission_pool.lock() else {
+                return;
+            };
             for resource in resources.into_iter().flatten() {
                 let (buffers, bind_group) = resource;
                 drop(bind_group);
-                let bytes = buffers.capacity_bytes.saturating_mul(2)
+                let bytes = buffers
+                    .capacity_bytes
+                    .saturating_mul(2)
                     .saturating_add(buffers.uniform_capacity);
                 let retained = pool.iter().fold(0_u64, |total, item| {
-                    total.saturating_add(item.capacity_bytes.saturating_mul(2))
+                    total
+                        .saturating_add(item.capacity_bytes.saturating_mul(2))
                         .saturating_add(item.uniform_capacity)
                 });
                 if can_retain_buffer(retained, bytes, pool_limit.load(Ordering::Acquire)) {
