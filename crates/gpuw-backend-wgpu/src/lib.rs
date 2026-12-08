@@ -330,7 +330,8 @@ impl WgpuBackend {
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
             self.ensure_batch_slot(slot_index, byte_len, uniform_len);
             let slot = &mut self.batch_slots[slot_index];
-            self.queue.write_buffer(&slot.input, 0, bytemuck::cast_slice(job.input));
+            self.queue
+                .write_buffer(&slot.input, 0, bytemuck::cast_slice(job.input));
             let mut padded_uniform = vec![0_u8; uniform_len as usize];
             padded_uniform[..job.uniform_data.len()].copy_from_slice(job.uniform_data);
             self.queue.write_buffer(&slot.params, 0, &padded_uniform);
@@ -445,14 +446,20 @@ impl WgpuBackend {
         required_uniform_bytes: u64,
     ) {
         while self.batch_slots.len() <= slot_index {
-            self.batch_slots.push(self.create_batch_slot(required_bytes, required_uniform_bytes));
+            self.batch_slots
+                .push(self.create_batch_slot(required_bytes, required_uniform_bytes));
         }
         let slot = &self.batch_slots[slot_index];
-        if slot.capacity_bytes >= required_bytes && slot.uniform_capacity >= required_uniform_bytes {
+        if slot.capacity_bytes >= required_bytes && slot.uniform_capacity >= required_uniform_bytes
+        {
             return;
         }
 
-        let capacity_bytes = slot.capacity_bytes.max(required_bytes).next_power_of_two().max(4);
+        let capacity_bytes = slot
+            .capacity_bytes
+            .max(required_bytes)
+            .next_power_of_two()
+            .max(4);
         let uniform_capacity = slot
             .uniform_capacity
             .max(required_uniform_bytes)
