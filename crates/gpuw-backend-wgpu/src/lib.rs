@@ -879,10 +879,10 @@ impl WgpuBackend {
                 })
             });
             self.queue
-                .write_buffer(&input, 0, bytemuck::cast_slice(job.input));
+                .write_buffer(input, 0, bytemuck::cast_slice(job.input));
             let mut padded_uniform = vec![0_u8; uniform_len as usize];
             padded_uniform[..job.uniform_data.len()].copy_from_slice(job.uniform_data);
-            self.queue.write_buffer(&params, 0, &padded_uniform);
+            self.queue.write_buffer(params, 0, &padded_uniform);
 
             let key = (job.shader_source.to_owned(), job.entry_point.to_owned());
             let pipeline = self.pipelines.get(&key).expect("pipeline was prewarmed");
