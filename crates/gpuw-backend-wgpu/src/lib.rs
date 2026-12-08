@@ -299,6 +299,19 @@ impl WgpuBackend {
         self.max_readback_pool_bytes
     }
 
+    /// Return the number of currently available buffers in the split-phase readback pool.
+    pub fn readback_pool_buffer_count(&self) -> usize {
+        self.readback_pool.lock().map_or(0, |pool| pool.len())
+    }
+
+    /// Return the total capacity of currently available split-phase readback buffers.
+    pub fn readback_pool_bytes(&self) -> u64 {
+        self.readback_pool.lock().map_or(0, |pool| {
+            pool.iter()
+                .fold(0_u64, |total, buffer| total.saturating_add(buffer.size()))
+        })
+    }
+
     /// Return the estimated capacity of buffers retained by the reusable memory pools.
     ///
     /// This includes single-kernel scratch buffers, synchronous batch slots, and available
