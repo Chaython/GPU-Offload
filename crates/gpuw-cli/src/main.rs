@@ -40,6 +40,9 @@ enum Command {
         /// Maximum estimated memory reserved by pending GPU batches, in MiB.
         #[arg(long, default_value_t = 256)]
         in_flight_mib: u64,
+        /// Maximum reusable split-phase submission buffer capacity, in MiB (0 disables retention).
+        #[arg(long, default_value_t = 64)]
+        submission_pool_mib: u64,
     },
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
@@ -119,6 +122,7 @@ fn main() -> Result<()> {
             iterations,
             in_flight,
             in_flight_mib,
+            submission_pool_mib,
         } => {
             if jobs == 0 || iterations == 0 || in_flight == 0 || in_flight_mib == 0 {
                 bail!("Jobs, iterations, in-flight batches and in-flight MiB must be at least 1");
@@ -249,6 +253,7 @@ fn main() -> Result<()> {
                 );
                 println!("max split-phase batches in flight: {in_flight}");
                 println!("max estimated in-flight buffer budget: {in_flight_mib} MiB");
+                println!("submission-pool retention budget: {submission_pool_mib} MiB");
                 println!(
                     "readback pool: {} buffers, {} bytes retained ({} byte cap)",
                     backend.readback_pool_buffer_count(),
@@ -258,6 +263,10 @@ fn main() -> Result<()> {
                 println!(
                     "split-phase submission pool: {} bytes retained",
                     backend.submission_pool_bytes()
+                );
+                println!(
+                    "submission-pool configured cap: {} bytes",
+                    backend.max_submission_pool_bytes()
                 );
                 println!(
                     "reusable GPU buffers retained: {} bytes",
@@ -272,7 +281,14 @@ fn main() -> Result<()> {
             }
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (jobs, elements, iterations, in_flight, in_flight_mib);
+                let _ = (
+                    jobs,
+                    elements,
+                    iterations,
+                    in_flight,
+                    in_flight_mib,
+                    submission_pool_mib,
+                );
                 bail!("Batch benchmarking requires --features gpu");
             }
         }
