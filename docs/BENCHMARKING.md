@@ -7,7 +7,7 @@ Run release builds and compare CPU/GPU at multiple sizes. The CLI performs one w
     cargo run --release -p gpuw-cli --features gpu -- info
     cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000
     cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
-    cargo run --release -p gpuw-cli --features gpu -- bench-batch --jobs 8 --elements 262144 --iterations 10
+    cargo run --release -p gpuw-cli --features gpu -- bench-batch --jobs 8 --elements 262144 --iterations 10 --in-flight 3
 
 Auto uses a placeholder threshold, not a measured universal crossover. One workload is not representative of arbitrary applications.
 
@@ -20,3 +20,7 @@ Auto uses a placeholder threshold, not a measured universal crossover. One workl
 - **Pooled batches:** all jobs are recorded into one command buffer and submitted with one completion wait; per-position GPU buffers and bind groups are reused after warm-up.
 
 Every output is checked against the CPU square reference. The report includes total time, average time per dispatch and batch speedup. These are end-to-end timings (upload + dispatch + synchronization + readback), not isolated shader execution times. Run several job counts and element sizes, repeat on each target adapter, and record power mode/driver details. A single sample is not enough to tune automatic scheduling.
+
+## Split-phase overlap comparison
+
+The same `bench-batch` command also measures `submit_f32_kernels` followed by delayed collection through `read_f32_kernels`. It submits up to `--in-flight` batches before collecting that wave, then verifies every result. The default is three in-flight batches; zero is rejected. This is an overlap experiment, not a claim that more in-flight work is always faster: queue depth, workload size, adapter scheduling and the estimated 256 MiB pending-buffer budget all affect the result. The split-phase path currently allocates independent buffers per submission, unlike the synchronous pooled path. Compare the three reported paths on the same adapter and workload, and do not infer a universal threshold from one run.
