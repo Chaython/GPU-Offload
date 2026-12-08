@@ -282,9 +282,9 @@ impl WgpuBackend {
     pub fn set_max_readback_pool_bytes(&mut self, limit: u64) {
         self.max_readback_pool_bytes = limit;
         if let Ok(mut pool) = self.readback_pool.lock() {
-            let mut retained = pool.iter().fold(0_u64, |total, buffer| {
-                total.saturating_add(buffer.size())
-            });
+            let mut retained = pool
+                .iter()
+                .fold(0_u64, |total, buffer| total.saturating_add(buffer.size()));
             while retained > limit {
                 let Some(buffer) = pool.pop() else {
                     break;
@@ -954,9 +954,9 @@ impl WgpuBackend {
                     let mut pool = readback_pool
                         .lock()
                         .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
-                    let retained = pool.iter().fold(0_u64, |total, item| {
-                        total.saturating_add(item.size())
-                    });
+                    let retained = pool
+                        .iter()
+                        .fold(0_u64, |total, item| total.saturating_add(item.size()));
                     if can_retain_buffer(retained, buffer.size(), self.max_readback_pool_bytes) {
                         pool.push(buffer);
                     }
