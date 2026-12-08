@@ -627,7 +627,7 @@ impl WgpuBackend {
 
         let mut mapped = Vec::with_capacity(active_count);
         while mapped.len() < active_count {
-            let (index, result) = poll_fn(|context| {
+            let index = poll_fn(|context| {
                 *waker.lock().expect("GPU readback waker mutex poisoned") =
                     Some(context.waker().clone());
 
