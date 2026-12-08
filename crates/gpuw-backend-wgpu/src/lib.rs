@@ -329,14 +329,18 @@ impl WgpuBackend {
     /// The default is 64 MiB. Lowering the limit immediately evicts available buffers;
     /// buffers in use by submitted work are checked against the limit when returned.
     pub fn set_max_submission_pool_bytes(&mut self, limit: u64) {
-        self.max_submission_pool_bytes.store(limit, Ordering::Release);
+        self.max_submission_pool_bytes
+            .store(limit, Ordering::Release);
         if let Ok(mut pool) = self.submission_pool.lock() {
             let mut retained = pool.iter().fold(0_u64, |total, buffers| {
-                total.saturating_add(buffers.capacity_bytes.saturating_mul(2))
+                total
+                    .saturating_add(buffers.capacity_bytes.saturating_mul(2))
                     .saturating_add(buffers.uniform_capacity)
             });
             while retained > limit {
-                let Some(buffers) = pool.pop() else { break; };
+                let Some(buffers) = pool.pop() else {
+                    break;
+                };
                 retained = retained.saturating_sub(
                     buffers
                         .capacity_bytes
