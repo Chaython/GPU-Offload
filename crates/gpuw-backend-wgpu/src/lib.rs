@@ -45,6 +45,12 @@ pub struct F32KernelJob<'a> {
     pub workgroups_x: u32,
 }
 
+fn can_retain_buffer(current_bytes: u64, buffer_bytes: u64, byte_limit: u64) -> bool {
+    current_bytes
+        .checked_add(buffer_bytes)
+        .is_some_and(|total| total <= byte_limit)
+}
+
 fn best_fit_buffer_index(
     buffer_sizes: impl Iterator<Item = u64>,
     required_bytes: u64,
@@ -164,6 +170,7 @@ pub struct WgpuBackend {
     max_in_flight_bytes: u64,
     in_flight_bytes: Arc<AtomicU64>,
     readback_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    max_readback_pool_bytes: u64,
 }
 
 impl WgpuBackend {
@@ -211,6 +218,7 @@ impl WgpuBackend {
             max_in_flight_bytes: 256 * 1024 * 1024,
             in_flight_bytes: Arc::new(AtomicU64::new(0)),
             readback_pool: Arc::new(Mutex::new(Vec::new())),
+            max_readback_pool_bytes: 64 * 1024 * 1024,
         })
     }
 
@@ -264,6 +272,31 @@ impl WgpuBackend {
     /// Return the estimated GPU buffer bytes reserved by pending submissions.
     pub fn in_flight_bytes(&self) -> u64 {
         self.in_flight_bytes.load(Ordering::Acquire)
+    }
+
+    /// Set the maximum capacity retained by the split-phase readback pool.
+    ///
+    /// The default is 64 MiB. Lowering the limit immediately evicts available pooled
+    /// buffers until the retained capacity fits; buffers currently leased by pending
+    /// submissions are not affected and are considered against the limit when returned.
+    pub fn set_max_readback_pool_bytes(&mut self, limit: u64) {
+        self.max_readback_pool_bytes = limit;
+        if let Ok(mut pool) = self.readback_pool.lock() {
+            let mut retained = pool.iter().fold(0_u64, |total, buffer| {
+                total.saturating_add(buffer.size())
+            });
+            while retained > limit {
+                let Some(buffer) = pool.pop() else {
+                    break;
+                };
+                retained = retained.saturating_sub(buffer.size());
+            }
+        }
+    }
+
+    /// Return the maximum capacity retained by the split-phase readback pool.
+    pub fn max_readback_pool_bytes(&self) -> u64 {
+        self.max_readback_pool_bytes
     }
 
     /// Return the estimated capacity of buffers retained by the reusable memory pools.
@@ -918,10 +951,15 @@ impl WgpuBackend {
                     outputs[index] = bytemuck::cast_slice::<u8, f32>(&view).to_vec();
                     drop(view);
                     buffer.unmap();
-                    readback_pool
+                    let mut pool = readback_pool
                         .lock()
-                        .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?
-                        .push(buffer);
+                        .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
+                    let retained = pool.iter().fold(0_u64, |total, item| {
+                        total.saturating_add(item.size())
+                    });
+                    if can_retain_buffer(retained, buffer.size(), self.max_readback_pool_bytes) {
+                        pool.push(buffer);
+                    }
                 }
             }
         }
@@ -1056,7 +1094,7 @@ impl WgpuBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{InFlightPermit, best_fit_buffer_index};
+    use super::{InFlightPermit, best_fit_buffer_index, can_retain_buffer};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -1126,6 +1164,14 @@ mod tests {
         drop(completion_lease);
         assert_eq!(counter.load(Ordering::Acquire), 0);
         assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn readback_pool_respects_retention_budget() {
+        assert!(can_retain_buffer(0, 64, 64));
+        assert!(can_retain_buffer(32, 32, 64));
+        assert!(!can_retain_buffer(32, 33, 64));
+        assert!(!can_retain_buffer(u64::MAX, 1, u64::MAX));
     }
 
     #[test]
