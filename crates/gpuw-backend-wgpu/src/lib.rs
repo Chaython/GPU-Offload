@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -59,6 +61,32 @@ struct BatchSlot {
 /// this one is collected without overwriting its results.
 pub struct PendingF32KernelBatch {
     readbacks: Vec<Option<(wgpu::Buffer, usize)>>,
+    _permit: Option<InFlightPermit>,
+}
+
+struct InFlightPermit {
+    counter: Arc<AtomicUsize>,
+}
+
+impl InFlightPermit {
+    fn try_acquire(counter: Arc<AtomicUsize>, limit: usize) -> Result<Self> {
+        let mut current = counter.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                bail!("Maximum in-flight GPU batches reached ({}); collect or drop a pending batch before submitting more work", limit);
+            }
+            match counter.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Ok(Self { counter }),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for InFlightPermit {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub struct WgpuBackend {
@@ -69,6 +97,8 @@ pub struct WgpuBackend {
     batch_slots: Vec<BatchSlot>,
     pipelines: HashMap<(String, String), wgpu::ComputePipeline>,
     bind_groups: HashMap<(String, String), wgpu::BindGroup>,
+    max_in_flight_batches: usize,
+    in_flight_batches: Arc<AtomicUsize>,
 }
 
 impl WgpuBackend {
@@ -111,11 +141,35 @@ impl WgpuBackend {
             batch_slots: Vec::new(),
             pipelines: HashMap::new(),
             bind_groups: HashMap::new(),
+            max_in_flight_batches: 3,
+            in_flight_batches: Arc::new(AtomicUsize::new(0)),
         })
     }
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// Set the maximum number of submitted batches that may await collection.
+    ///
+    /// The default is three. Lowering the limit below the current in-flight count is
+    /// rejected; a zero limit is invalid. When the limit is reached, submissions fail
+    /// immediately rather than allocating unbounded buffers.
+    pub fn set_max_in_flight_batches(&mut self, limit: usize) -> Result<()> {
+        if limit == 0 {
+            bail!("max in-flight batches must be greater than zero");
+        }
+        let active = self.in_flight_batches.load(Ordering::Acquire);
+        if limit < active {
+            bail!("cannot set in-flight limit to {} while {} batches are pending", limit, active);
+        }
+        self.max_in_flight_batches = limit;
+        Ok(())
+    }
+
+    /// Return the number of submitted batches not yet collected or dropped.
+    pub fn in_flight_batch_count(&self) -> usize {
+        self.in_flight_batches.load(Ordering::Acquire)
     }
 
     /// Execute the built-in affine transform, retaining GPU allocations between calls.
@@ -458,13 +512,14 @@ impl WgpuBackend {
         &mut self,
         jobs: &[F32KernelJob<'_>],
     ) -> Result<PendingF32KernelBatch> {
-        let mut readbacks = Vec::with_capacity(jobs.len());
-        let mut resources = Vec::with_capacity(jobs.len());
+        let active_count = jobs.iter().filter(|job| !job.input.is_empty()).count();
+        if active_count == 0 {
+            return Ok(PendingF32KernelBatch { readbacks: vec![None; jobs.len()], _permit: None });
+        }
 
+        // Validate the full batch before acquiring a slot or allocating GPU resources.
         for job in jobs {
             if job.input.is_empty() {
-                readbacks.push(None);
-                resources.push(None);
                 continue;
             }
             if job.input.len() > u32::MAX as usize {
@@ -488,7 +543,19 @@ impl WgpuBackend {
                 bail!("workgroups_x exceeds the device dispatch limit");
             }
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
+        }
 
+        let permit = InFlightPermit::try_acquire(Arc::clone(&self.in_flight_batches), self.max_in_flight_batches)?;
+        let mut readbacks = Vec::with_capacity(jobs.len());
+        let mut resources = Vec::with_capacity(jobs.len());
+
+        for job in jobs {
+            if job.input.is_empty() {
+                readbacks.push(None);
+                resources.push(None);
+                continue;
+            }
+            let byte_len = std::mem::size_of_val(job.input) as u64;
             let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
             let input = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("in-flight-kernel-input"),
@@ -573,7 +640,7 @@ impl WgpuBackend {
         let _submission_index = self.queue.submit(Some(encoder.finish()));
         // Keep all resources referenced by the submission alive until the queue owns it.
         drop(resources);
-        Ok(PendingF32KernelBatch { readbacks })
+        Ok(PendingF32KernelBatch { readbacks, _permit: Some(permit) })
     }
 
     /// Wait for a previously submitted batch and collect its outputs in job order.
