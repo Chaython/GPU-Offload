@@ -45,6 +45,17 @@ pub struct F32KernelJob<'a> {
     pub workgroups_x: u32,
 }
 
+fn best_fit_buffer_index(
+    buffer_sizes: impl Iterator<Item = u64>,
+    required_bytes: u64,
+) -> Option<usize> {
+    buffer_sizes
+        .enumerate()
+        .filter(|(_, size)| *size >= required_bytes)
+        .min_by_key(|(_, size)| *size)
+        .map(|(index, _)| index)
+}
+
 struct BatchSlot {
     capacity_bytes: u64,
     uniform_capacity: u64,
@@ -730,8 +741,7 @@ impl WgpuBackend {
                     .readback_pool
                     .lock()
                     .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
-                pool.iter()
-                    .position(|buffer| buffer.size() >= byte_len)
+                best_fit_buffer_index(pool.iter().map(|buffer| buffer.size()), byte_len)
                     .map(|index| pool.swap_remove(index))
             }
             .unwrap_or_else(|| {
@@ -1048,7 +1058,7 @@ impl WgpuBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::InFlightPermit;
+    use super::{InFlightPermit, best_fit_buffer_index};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -1118,6 +1128,22 @@ mod tests {
         drop(completion_lease);
         assert_eq!(counter.load(Ordering::Acquire), 0);
         assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn readback_pool_selects_smallest_sufficient_buffer() {
+        assert_eq!(
+            best_fit_buffer_index([128, 32, 64, 256].into_iter(), 48),
+            Some(2)
+        );
+        assert_eq!(
+            best_fit_buffer_index([16, 32].into_iter(), 64),
+            None
+        );
+        assert_eq!(
+            best_fit_buffer_index([64, 64, 64].into_iter(), 64),
+            Some(0)
+        );
     }
 
     #[test]
