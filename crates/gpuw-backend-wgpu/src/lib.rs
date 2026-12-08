@@ -118,7 +118,13 @@ impl InFlightPermit {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Ok(Self { counter, bytes_counter, reserved_bytes }),
+                Ok(_) => {
+                    return Ok(Self {
+                        counter,
+                        bytes_counter,
+                        reserved_bytes,
+                    });
+                }
                 Err(observed) => current_bytes = observed,
             }
         }
@@ -127,7 +133,8 @@ impl InFlightPermit {
 
 impl Drop for InFlightPermit {
     fn drop(&mut self) {
-        self.bytes_counter.fetch_sub(self.reserved_bytes, Ordering::AcqRel);
+        self.bytes_counter
+            .fetch_sub(self.reserved_bytes, Ordering::AcqRel);
         self.counter.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -969,26 +976,30 @@ mod tests {
     fn in_flight_permits_enforce_limit_and_release_on_drop() {
         let counter = Arc::new(AtomicUsize::new(0));
         let bytes_counter = Arc::new(AtomicU64::new(0));
-        let acquire = || InFlightPermit::try_acquire(
-            Arc::clone(&counter),
-            Arc::clone(&bytes_counter),
-            2,
-            100,
-            40,
-        );
+        let acquire = || {
+            InFlightPermit::try_acquire(
+                Arc::clone(&counter),
+                Arc::clone(&bytes_counter),
+                2,
+                100,
+                40,
+            )
+        };
         let first = acquire().unwrap();
         let second = acquire().unwrap();
         assert_eq!(counter.load(Ordering::Acquire), 2);
         assert_eq!(bytes_counter.load(Ordering::Acquire), 80);
         assert!(acquire().is_err());
-        assert!(InFlightPermit::try_acquire(
-            Arc::clone(&counter),
-            Arc::clone(&bytes_counter),
-            3,
-            100,
-            30,
-        )
-        .is_err());
+        assert!(
+            InFlightPermit::try_acquire(
+                Arc::clone(&counter),
+                Arc::clone(&bytes_counter),
+                3,
+                100,
+                30,
+            )
+            .is_err()
+        );
         assert_eq!(counter.load(Ordering::Acquire), 2);
         assert_eq!(bytes_counter.load(Ordering::Acquire), 80);
 
