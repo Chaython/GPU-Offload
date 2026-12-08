@@ -240,6 +240,12 @@ fn main() -> Result<()> {
                     single_elapsed.as_secs_f64() / split_elapsed.as_secs_f64()
                 );
                 println!("max split-phase batches in flight: {in_flight}");
+                println!(
+                    "readback pool: {} buffers, {} bytes retained ({} byte cap)",
+                    backend.readback_pool_buffer_count(),
+                    backend.readback_pool_bytes(),
+                    backend.max_readback_pool_bytes()
+                );
                 println!("timings include uploads, dispatch, synchronization and readback");
             }
             #[cfg(not(feature = "gpu"))]
