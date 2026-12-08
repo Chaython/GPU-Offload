@@ -570,7 +570,7 @@ impl WgpuBackend {
                 encoder.copy_buffer_to_buffer(output, 0, readback, 0, byte_len);
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        let _submission_index = self.queue.submit(Some(encoder.finish()));
         // Keep all resources referenced by the submission alive until the queue owns it.
         drop(resources);
         Ok(PendingF32KernelBatch { readbacks })
