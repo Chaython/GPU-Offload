@@ -256,6 +256,10 @@ fn main() -> Result<()> {
                     backend.max_readback_pool_bytes()
                 );
                 println!(
+                    "split-phase submission pool: {} bytes retained",
+                    backend.submission_pool_bytes()
+                );
+                println!(
                     "reusable GPU buffers retained: {} bytes",
                     backend.retained_buffer_bytes()
                 );
