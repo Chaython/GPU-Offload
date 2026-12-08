@@ -37,6 +37,9 @@ enum Command {
         /// Maximum split-phase batches submitted before collecting results.
         #[arg(long, default_value_t = 3)]
         in_flight: usize,
+        /// Maximum estimated memory reserved by pending GPU batches, in MiB.
+        #[arg(long, default_value_t = 256)]
+        in_flight_mib: u64,
     },
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
@@ -115,9 +118,10 @@ fn main() -> Result<()> {
             elements,
             iterations,
             in_flight,
+            in_flight_mib,
         } => {
-            if jobs == 0 || iterations == 0 || in_flight == 0 {
-                bail!("Jobs, iterations and in-flight batches must be at least 1");
+            if jobs == 0 || iterations == 0 || in_flight == 0 || in_flight_mib == 0 {
+                bail!("Jobs, iterations, in-flight batches and in-flight MiB must be at least 1");
             }
             if elements > u32::MAX as usize {
                 bail!("Element count exceeds the shader indexing limit");
@@ -153,6 +157,10 @@ fn main() -> Result<()> {
                 let warm_batch = backend.run_f32_kernels(&batch_jobs)?;
                 verify_square_output(&warm_batch[0], &input)?;
                 backend.set_max_in_flight_batches(in_flight)?;
+                let in_flight_bytes = in_flight_mib
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| anyhow::anyhow!("In-flight MiB budget overflows byte accounting"))?;
+                backend.set_max_in_flight_bytes(in_flight_bytes)?;
                 let warm_pending = backend.submit_f32_kernels(&batch_jobs)?;
                 let warm_outputs = backend.read_f32_kernels(warm_pending)?;
                 verify_square_output(&warm_outputs[0], &input)?;
@@ -240,6 +248,7 @@ fn main() -> Result<()> {
                     single_elapsed.as_secs_f64() / split_elapsed.as_secs_f64()
                 );
                 println!("max split-phase batches in flight: {in_flight}");
+                println!("max estimated in-flight buffer budget: {in_flight_mib} MiB");
                 println!(
                     "readback pool: {} buffers, {} bytes retained ({} byte cap)",
                     backend.readback_pool_buffer_count(),
@@ -259,7 +268,7 @@ fn main() -> Result<()> {
             }
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (jobs, elements, iterations, in_flight);
+                let _ = (jobs, elements, iterations, in_flight, in_flight_mib);
                 bail!("Batch benchmarking requires --features gpu");
             }
         }
