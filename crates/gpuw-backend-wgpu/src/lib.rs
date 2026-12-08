@@ -252,6 +252,40 @@ impl WgpuBackend {
         self.in_flight_bytes.load(Ordering::Acquire)
     }
 
+    /// Return the estimated capacity of buffers retained by the reusable memory pools.
+    ///
+    /// This includes the single-kernel scratch buffers and all synchronous batch slots,
+    /// including their input, output, uniform, and readback allocations. It excludes
+    /// pipeline and bind-group metadata and driver-side allocation overhead.
+    pub fn retained_buffer_bytes(&self) -> u64 {
+        let scratch_bytes = self.scratch.as_ref().map_or(0, |buffers| {
+            buffers
+                .capacity_bytes
+                .saturating_mul(3)
+                .saturating_add(buffers.params.size())
+        });
+        self.batch_slots.iter().fold(scratch_bytes, |total, slot| {
+            total.saturating_add(
+                slot.capacity_bytes
+                    .saturating_mul(3)
+                    .saturating_add(slot.uniform_capacity),
+            )
+        })
+    }
+
+    /// Release reusable scratch and synchronous batch buffers retained after peak workloads.
+    ///
+    /// This does not affect pending split-phase submissions, which own independent buffers.
+    /// Pipelines remain cached; bind groups tied to released buffers are cleared.
+    /// Returns the estimated buffer capacity released.
+    pub fn trim_memory_pools(&mut self) -> u64 {
+        let released = self.retained_buffer_bytes();
+        self.bind_groups.clear();
+        self.scratch = None;
+        self.batch_slots.clear();
+        released
+    }
+
     /// Execute the built-in affine transform, retaining GPU allocations between calls.
     pub fn transform(&mut self, input: &[f32], scale: f32, bias: f32) -> Result<Vec<f32>> {
         if input.is_empty() {
