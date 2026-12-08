@@ -1022,7 +1022,6 @@ mod tests {
         assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
     }
 
-
     #[test]
     fn in_flight_reservation_waits_for_completion_and_pending_release() {
         let counter = Arc::new(AtomicUsize::new(0));
