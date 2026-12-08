@@ -165,6 +165,12 @@ fn main() -> Result<()> {
                     anyhow::anyhow!("In-flight MiB budget overflows byte accounting")
                 })?;
                 backend.set_max_in_flight_bytes(in_flight_bytes)?;
+                let submission_pool_bytes = submission_pool_mib
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Submission-pool MiB budget overflows byte accounting")
+                    })?;
+                backend.set_max_submission_pool_bytes(submission_pool_bytes);
                 let warm_pending = backend.submit_f32_kernels(&batch_jobs)?;
                 let warm_outputs = backend.read_f32_kernels(warm_pending)?;
                 verify_square_output(&warm_outputs[0], &input)?;
