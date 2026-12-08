@@ -453,14 +453,6 @@ impl WgpuBackend {
             if job.workgroups_x > limits.max_compute_workgroups_per_dimension {
                 bail!("workgroups_x exceeds the device dispatch limit");
             }
-            let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
-            let job_bytes = byte_len
-                .checked_mul(3)
-                .and_then(|bytes| bytes.checked_add(uniform_len))
-                .context("in-flight GPU buffer size accounting overflow")?;
-            reserved_bytes = reserved_bytes
-                .checked_add(job_bytes)
-                .context("in-flight GPU batch size accounting overflow")?;
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
         }
 
@@ -627,6 +619,14 @@ impl WgpuBackend {
             if job.workgroups_x > limits.max_compute_workgroups_per_dimension {
                 bail!("workgroups_x exceeds the device dispatch limit");
             }
+            let uniform_len = (job.uniform_data.len() as u64).max(16).next_multiple_of(16);
+            let job_bytes = byte_len
+                .checked_mul(3)
+                .and_then(|bytes| bytes.checked_add(uniform_len))
+                .context("in-flight GPU buffer size accounting overflow")?;
+            reserved_bytes = reserved_bytes
+                .checked_add(job_bytes)
+                .context("in-flight GPU batch size accounting overflow")?;
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
         }
 
