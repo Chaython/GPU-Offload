@@ -310,7 +310,7 @@ impl WgpuBackend {
             }
             let byte_len = std::mem::size_of_val(job.input) as u64;
             let limits = self.device.limits();
-            if byte_len > u64::from(limits.max_storage_buffer_binding_size) {
+            if byte_len > limits.max_storage_buffer_binding_size {
                 bail!("Input exceeds the device storage-buffer binding limit");
             }
             if job.workgroups_x > limits.max_compute_workgroups_per_dimension {
