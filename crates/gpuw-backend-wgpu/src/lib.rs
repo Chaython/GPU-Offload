@@ -257,8 +257,9 @@ impl WgpuBackend {
 
     /// Return the estimated capacity of buffers retained by the reusable memory pools.
     ///
-    /// This includes the single-kernel scratch buffers and all synchronous batch slots,
-    /// including their input, output, uniform, and readback allocations. It excludes
+    /// This includes single-kernel scratch buffers, synchronous batch slots, and available
+    /// split-phase readback buffers, including input, output, uniform, and readback allocations.
+    /// It excludes
     /// pipeline and bind-group metadata and driver-side allocation overhead.
     pub fn retained_buffer_bytes(&self) -> u64 {
         let scratch_bytes = self.scratch.as_ref().map_or(0, |buffers| {
@@ -287,7 +288,8 @@ impl WgpuBackend {
 
     /// Release reusable scratch and synchronous batch buffers retained after peak workloads.
     ///
-    /// This does not affect pending split-phase submissions, which own independent buffers.
+    /// This does not affect pending split-phase submissions, which own independent buffers. Available
+    /// split-phase readback buffers are also released.
     /// Pipelines remain cached; bind groups tied to released buffers are cleared.
     /// Returns the estimated buffer capacity released.
     pub fn trim_memory_pools(&mut self) -> u64 {
@@ -735,7 +737,7 @@ impl WgpuBackend {
             .unwrap_or_else(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("pooled-in-flight-kernel-readback"),
-                    size: byte_len.next_power_of_two().max(4),
+                    size: byte_len,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 })
