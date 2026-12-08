@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -61,6 +61,7 @@ struct BatchSlot {
 /// this one is collected without overwriting its results.
 pub struct PendingF32KernelBatch {
     readbacks: Vec<Option<(wgpu::Buffer, usize)>>,
+    readback_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
     _permit: Option<Arc<InFlightPermit>>,
 }
 
@@ -151,6 +152,7 @@ pub struct WgpuBackend {
     in_flight_batches: Arc<AtomicUsize>,
     max_in_flight_bytes: u64,
     in_flight_bytes: Arc<AtomicU64>,
+    readback_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
 }
 
 impl WgpuBackend {
@@ -197,6 +199,7 @@ impl WgpuBackend {
             in_flight_batches: Arc::new(AtomicUsize::new(0)),
             max_in_flight_bytes: 256 * 1024 * 1024,
             in_flight_bytes: Arc::new(AtomicU64::new(0)),
+            readback_pool: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -264,13 +267,22 @@ impl WgpuBackend {
                 .saturating_mul(3)
                 .saturating_add(buffers.params.size())
         });
-        self.batch_slots.iter().fold(scratch_bytes, |total, slot| {
-            total.saturating_add(
-                slot.capacity_bytes
-                    .saturating_mul(3)
-                    .saturating_add(slot.uniform_capacity),
-            )
-        })
+        let pooled_readback_bytes = self
+            .readback_pool
+            .lock()
+            .map_or(0, |pool| pool.iter().fold(0_u64, |total, buffer| {
+                total.saturating_add(buffer.size())
+            }));
+        self.batch_slots.iter().fold(
+            scratch_bytes.saturating_add(pooled_readback_bytes),
+            |total, slot| {
+                total.saturating_add(
+                    slot.capacity_bytes
+                        .saturating_mul(3)
+                        .saturating_add(slot.uniform_capacity),
+                )
+            },
+        )
     }
 
     /// Release reusable scratch and synchronous batch buffers retained after peak workloads.
@@ -283,6 +295,9 @@ impl WgpuBackend {
         self.bind_groups.clear();
         self.scratch = None;
         self.batch_slots.clear();
+        if let Ok(mut pool) = self.readback_pool.lock() {
+            pool.clear();
+        }
         released
     }
 
@@ -630,6 +645,7 @@ impl WgpuBackend {
         if active_count == 0 {
             return Ok(PendingF32KernelBatch {
                 readbacks: std::iter::repeat_with(|| None).take(jobs.len()).collect(),
+                readback_pool: Arc::clone(&self.readback_pool),
                 _permit: None,
             });
         }
@@ -707,11 +723,22 @@ impl WgpuBackend {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("in-flight-kernel-readback"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
+            let readback = {
+                let mut pool = self
+                    .readback_pool
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
+                pool.iter()
+                    .position(|buffer| buffer.size() >= byte_len)
+                    .map(|index| pool.swap_remove(index))
+            }
+            .unwrap_or_else(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("pooled-in-flight-kernel-readback"),
+                    size: byte_len.next_power_of_two().max(4),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                })
             });
             self.queue
                 .write_buffer(&input, 0, bytemuck::cast_slice(job.input));
@@ -783,6 +810,7 @@ impl WgpuBackend {
         drop(resources);
         Ok(PendingF32KernelBatch {
             readbacks,
+            readback_pool: Arc::clone(&self.readback_pool),
             _permit: Some(permit),
         })
     }
@@ -867,18 +895,25 @@ impl WgpuBackend {
         }
 
         let mut outputs = vec![Vec::new(); pending.readbacks.len()];
-        for index in mapped {
-            let (buffer, elements) = pending.readbacks[index]
-                .as_ref()
-                .expect("mapped buffer exists");
-            let byte_len = (*elements * std::mem::size_of::<f32>()) as u64;
-            let view = buffer
-                .slice(..byte_len)
-                .get_mapped_range()
-                .context("GPU pending readback range failed")?;
-            outputs[index] = bytemuck::cast_slice::<u8, f32>(&view).to_vec();
-            drop(view);
-            buffer.unmap();
+        let readback_pool = Arc::clone(&pending.readback_pool);
+        let mapped_indices: std::collections::HashSet<_> = mapped.into_iter().collect();
+        for (index, item) in pending.readbacks.into_iter().enumerate() {
+            if let Some((buffer, elements)) = item {
+                if mapped_indices.contains(&index) {
+                    let byte_len = (elements * std::mem::size_of::<f32>()) as u64;
+                    let view = buffer
+                        .slice(..byte_len)
+                        .get_mapped_range()
+                        .context("GPU pending readback range failed")?;
+                    outputs[index] = bytemuck::cast_slice::<u8, f32>(&view).to_vec();
+                    drop(view);
+                    buffer.unmap();
+                    readback_pool
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?
+                        .push(buffer);
+                }
+            }
         }
         Ok(outputs)
     }
