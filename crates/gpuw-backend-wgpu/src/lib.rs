@@ -34,7 +34,6 @@ struct ScratchBuffers {
     readback: wgpu::Buffer,
 }
 
-
 /// One independent dispatch in a batched GPU submission.
 pub struct F32KernelJob<'a> {
     pub shader_source: &'a str,
@@ -284,7 +283,6 @@ impl WgpuBackend {
         Ok(result)
     }
 
-
     /// Execute independent kernels in one command submission and wait/read back once.
     ///
     /// Each job receives its own input, output and uniform buffers. Pipeline objects
@@ -354,43 +352,70 @@ impl WgpuBackend {
                 mapped_at_creation: false,
             });
 
-            self.queue.write_buffer(&input, 0, bytemuck::cast_slice(job.input));
+            self.queue
+                .write_buffer(&input, 0, bytemuck::cast_slice(job.input));
             let mut padded_uniform = vec![0_u8; uniform_len as usize];
             padded_uniform[..job.uniform_data.len()].copy_from_slice(job.uniform_data);
             self.queue.write_buffer(&params, 0, &padded_uniform);
 
             let pipeline_key = (job.shader_source.to_owned(), job.entry_point.to_owned());
-            let pipeline = self.pipelines.get(&pipeline_key).expect("pipeline was prewarmed");
+            let pipeline = self
+                .pipelines
+                .get(&pipeline_key)
+                .expect("pipeline was prewarmed");
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("batch-kernel-bind-group"),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: input.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: output.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
                 ],
             });
-            resources.push((index, BatchResources {
-                _input: input, output, _params: params, readback, bind_group, byte_len, pipeline_key,
-            }));
+            resources.push((
+                index,
+                BatchResources {
+                    _input: input,
+                    output,
+                    _params: params,
+                    readback,
+                    bind_group,
+                    byte_len,
+                    pipeline_key,
+                },
+            ));
         }
 
         if resources.is_empty() {
             return Ok(outputs);
         }
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("batched-kernel-encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("batched-kernel-encoder"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("batched-kernel-pass"),
                 timestamp_writes: None,
             });
-            for ((_, resource), job) in resources.iter().zip(
-                jobs.iter().filter(|job| !job.input.is_empty())
-            ) {
-                let pipeline = self.pipelines.get(&resource.pipeline_key)
+            for ((_, resource), job) in resources
+                .iter()
+                .zip(jobs.iter().filter(|job| !job.input.is_empty()))
+            {
+                let pipeline = self
+                    .pipelines
+                    .get(&resource.pipeline_key)
                     .expect("pipeline remains cached for batch lifetime");
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &resource.bind_group, &[]);
@@ -399,7 +424,11 @@ impl WgpuBackend {
         }
         for (_, resource) in &resources {
             encoder.copy_buffer_to_buffer(
-                &resource.output, 0, &resource.readback, 0, resource.byte_len,
+                &resource.output,
+                0,
+                &resource.readback,
+                0,
+                resource.byte_len,
             );
         }
         let submission_index = self.queue.submit(Some(encoder.finish()));
@@ -409,21 +438,31 @@ impl WgpuBackend {
             let tx = tx.clone();
             resource.readback.slice(..resource.byte_len).map_async(
                 wgpu::MapMode::Read,
-                move |result| { let _ = tx.send((*index, result)); },
+                move |result| {
+                    let _ = tx.send((*index, result));
+                },
             );
         }
         drop(tx);
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index,
-            timeout: None,
-        }).context("GPU batch poll failed")?;
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index,
+                timeout: None,
+            })
+            .context("GPU batch poll failed")?;
 
         for _ in 0..resources.len() {
             let (index, result) = rx.recv().context("GPU batch readback callback dropped")?;
             result.context("GPU batch readback mapping failed")?;
-            let resource = resources.iter().find(|(resource_index, _)| *resource_index == index)
+            let resource = resources
+                .iter()
+                .find(|(resource_index, _)| *resource_index == index)
                 .expect("mapped resource belongs to this batch");
-            let mapped = resource.1.readback.slice(..resource.1.byte_len).get_mapped_range()
+            let mapped = resource
+                .1
+                .readback
+                .slice(..resource.1.byte_len)
+                .get_mapped_range()
                 .context("GPU batch readback range failed")?;
             outputs[index] = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
             drop(mapped);
