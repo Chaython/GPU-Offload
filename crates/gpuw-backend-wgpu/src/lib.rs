@@ -58,7 +58,6 @@ struct BatchSlot {
 /// The submission owns its readback buffers, so another batch can be submitted before
 /// this one is collected without overwriting its results.
 pub struct PendingF32KernelBatch {
-    submission_index: wgpu::SubmissionIndex,
     readbacks: Vec<Option<(wgpu::Buffer, usize)>>,
 }
 
@@ -571,13 +570,10 @@ impl WgpuBackend {
                 encoder.copy_buffer_to_buffer(output, 0, readback, 0, byte_len);
             }
         }
-        let submission_index = self.queue.submit(Some(encoder.finish()));
+        self.queue.submit(Some(encoder.finish()));
         // Keep all resources referenced by the submission alive until the queue owns it.
         drop(resources);
-        Ok(PendingF32KernelBatch {
-            submission_index,
-            readbacks,
-        })
+        Ok(PendingF32KernelBatch { readbacks })
     }
 
     /// Wait for a previously submitted batch and collect its outputs in job order.
