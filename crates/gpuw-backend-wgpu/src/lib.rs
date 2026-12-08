@@ -351,6 +351,11 @@ impl WgpuBackend {
         }
     }
 
+    /// Return the configured split-phase submission-pool retention limit.
+    pub fn max_submission_pool_bytes(&self) -> u64 {
+        self.max_submission_pool_bytes.load(Ordering::Acquire)
+    }
+
     /// Return the capacity of currently available split-phase submission buffers.
     pub fn submission_pool_bytes(&self) -> u64 {
         self.submission_pool.lock().map_or(0, |pool| {
