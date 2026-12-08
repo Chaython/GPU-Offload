@@ -157,9 +157,9 @@ fn main() -> Result<()> {
                 let warm_batch = backend.run_f32_kernels(&batch_jobs)?;
                 verify_square_output(&warm_batch[0], &input)?;
                 backend.set_max_in_flight_batches(in_flight)?;
-                let in_flight_bytes = in_flight_mib
-                    .checked_mul(1024 * 1024)
-                    .ok_or_else(|| anyhow::anyhow!("In-flight MiB budget overflows byte accounting"))?;
+                let in_flight_bytes = in_flight_mib.checked_mul(1024 * 1024).ok_or_else(|| {
+                    anyhow::anyhow!("In-flight MiB budget overflows byte accounting")
+                })?;
                 backend.set_max_in_flight_bytes(in_flight_bytes)?;
                 let warm_pending = backend.submit_f32_kernels(&batch_jobs)?;
                 let warm_outputs = backend.read_f32_kernels(warm_pending)?;
