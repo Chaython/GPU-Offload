@@ -436,10 +436,11 @@ impl WgpuBackend {
         let (tx, rx) = std::sync::mpsc::channel();
         for (index, resource) in &resources {
             let tx = tx.clone();
+            let output_index = *index;
             resource.readback.slice(..resource.byte_len).map_async(
                 wgpu::MapMode::Read,
                 move |result| {
-                    let _ = tx.send((*index, result));
+                    let _ = tx.send((output_index, result));
                 },
             );
         }
