@@ -279,12 +279,10 @@ impl WgpuBackend {
                 .saturating_mul(3)
                 .saturating_add(buffers.params.size())
         });
-        let pooled_readback_bytes = self
-            .readback_pool
-            .lock()
-            .map_or(0, |pool| pool.iter().fold(0_u64, |total, buffer| {
-                total.saturating_add(buffer.size())
-            }));
+        let pooled_readback_bytes = self.readback_pool.lock().map_or(0, |pool| {
+            pool.iter()
+                .fold(0_u64, |total, buffer| total.saturating_add(buffer.size()))
+        });
         self.batch_slots.iter().fold(
             scratch_bytes.saturating_add(pooled_readback_bytes),
             |total, slot| {
@@ -1136,14 +1134,8 @@ mod tests {
             best_fit_buffer_index([128, 32, 64, 256].into_iter(), 48),
             Some(2)
         );
-        assert_eq!(
-            best_fit_buffer_index([16, 32].into_iter(), 64),
-            None
-        );
-        assert_eq!(
-            best_fit_buffer_index([64, 64, 64].into_iter(), 64),
-            Some(0)
-        );
+        assert_eq!(best_fit_buffer_index([16, 32].into_iter(), 64), None);
+        assert_eq!(best_fit_buffer_index([64, 64, 64].into_iter(), 64), Some(0));
     }
 
     #[test]
