@@ -61,7 +61,7 @@ struct BatchSlot {
 /// this one is collected without overwriting its results.
 pub struct PendingF32KernelBatch {
     readbacks: Vec<Option<(wgpu::Buffer, usize)>>,
-    _permit: Option<InFlightPermit>,
+    _permit: Option<Arc<InFlightPermit>>,
 }
 
 struct InFlightPermit {
@@ -735,8 +735,17 @@ impl WgpuBackend {
                 encoder.copy_buffer_to_buffer(output, 0, readback, 0, byte_len);
             }
         }
-        let _submission_index = self.queue.submit(Some(encoder.finish()));
-        // Keep all resources referenced by the submission alive until the queue owns it.
+        self.queue.submit(Some(encoder.finish()));
+        // Keep the reservation until both the GPU has finished and the caller has
+        // collected or dropped the pending readbacks. Dropping a pending batch early
+        // must not allow replacement submissions to exceed the memory budget while
+        // the original commands are still executing.
+        let permit = Arc::new(permit);
+        let completion_permit = Arc::clone(&permit);
+        self.queue
+            .on_submitted_work_done(move || drop(completion_permit));
+        // The queue now owns references to submitted resources; readback buffers remain
+        // owned by PendingF32KernelBatch until collection or drop.
         drop(resources);
         Ok(PendingF32KernelBatch {
             readbacks,
@@ -1009,6 +1018,34 @@ mod tests {
         let third = acquire().unwrap();
         drop(second);
         drop(third);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
+    }
+
+
+    #[test]
+    fn in_flight_reservation_waits_for_completion_and_pending_release() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let bytes_counter = Arc::new(AtomicU64::new(0));
+        let permit = Arc::new(
+            InFlightPermit::try_acquire(
+                Arc::clone(&counter),
+                Arc::clone(&bytes_counter),
+                1,
+                100,
+                64,
+            )
+            .unwrap(),
+        );
+        let completion_lease = Arc::clone(&permit);
+
+        // Dropping the pending result alone cannot release the reservation while
+        // the queue completion callback still owns its lease.
+        drop(permit);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        assert_eq!(bytes_counter.load(Ordering::Acquire), 64);
+
+        drop(completion_lease);
         assert_eq!(counter.load(Ordering::Acquire), 0);
         assert_eq!(bytes_counter.load(Ordering::Acquire), 0);
     }
