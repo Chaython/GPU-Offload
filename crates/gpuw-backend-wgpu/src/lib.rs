@@ -639,7 +639,8 @@ impl WgpuBackend {
 
                 match rx.try_recv() {
                     Ok((index, result)) => std::task::Poll::Ready(
-                        result.context("GPU pending readback mapping failed")
+                        result
+                            .context("GPU pending readback mapping failed")
                             .map(|()| index),
                     ),
                     Err(std::sync::mpsc::TryRecvError::Empty) => std::task::Poll::Pending,
