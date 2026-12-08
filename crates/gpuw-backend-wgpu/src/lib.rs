@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -73,9 +73,17 @@ impl InFlightPermit {
         let mut current = counter.load(Ordering::Acquire);
         loop {
             if current >= limit {
-                bail!("Maximum in-flight GPU batches reached ({}); collect or drop a pending batch before submitting more work", limit);
+                bail!(
+                    "Maximum in-flight GPU batches reached ({}); collect or drop a pending batch before submitting more work",
+                    limit
+                );
             }
-            match counter.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(Self { counter }),
                 Err(observed) => current = observed,
             }
@@ -161,7 +169,11 @@ impl WgpuBackend {
         }
         let active = self.in_flight_batches.load(Ordering::Acquire);
         if limit < active {
-            bail!("cannot set in-flight limit to {} while {} batches are pending", limit, active);
+            bail!(
+                "cannot set in-flight limit to {} while {} batches are pending",
+                limit,
+                active
+            );
         }
         self.max_in_flight_batches = limit;
         Ok(())
@@ -514,7 +526,10 @@ impl WgpuBackend {
     ) -> Result<PendingF32KernelBatch> {
         let active_count = jobs.iter().filter(|job| !job.input.is_empty()).count();
         if active_count == 0 {
-            return Ok(PendingF32KernelBatch { readbacks: std::iter::repeat_with(|| None).take(jobs.len()).collect(), _permit: None });
+            return Ok(PendingF32KernelBatch {
+                readbacks: std::iter::repeat_with(|| None).take(jobs.len()).collect(),
+                _permit: None,
+            });
         }
 
         // Validate the full batch before acquiring a slot or allocating GPU resources.
@@ -545,7 +560,10 @@ impl WgpuBackend {
             self.prewarm_f32_kernel(job.shader_source, job.entry_point)?;
         }
 
-        let permit = InFlightPermit::try_acquire(Arc::clone(&self.in_flight_batches), self.max_in_flight_batches)?;
+        let permit = InFlightPermit::try_acquire(
+            Arc::clone(&self.in_flight_batches),
+            self.max_in_flight_batches,
+        )?;
         let mut readbacks = Vec::with_capacity(jobs.len());
         let mut resources = Vec::with_capacity(jobs.len());
 
@@ -640,7 +658,10 @@ impl WgpuBackend {
         let _submission_index = self.queue.submit(Some(encoder.finish()));
         // Keep all resources referenced by the submission alive until the queue owns it.
         drop(resources);
-        Ok(PendingF32KernelBatch { readbacks, _permit: Some(permit) })
+        Ok(PendingF32KernelBatch {
+            readbacks,
+            _permit: Some(permit),
+        })
     }
 
     /// Wait for a previously submitted batch and collect its outputs in job order.
