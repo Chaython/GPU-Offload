@@ -169,13 +169,13 @@ impl WgpuBackend {
         if uniform_data.len() > 65_536 {
             bail!("Uniform data exceeds the portable 64 KiB limit");
         }
-        if uniform_data.len() % 4 != 0 {
+        if !uniform_data.len().is_multiple_of(4) {
             bail!("Uniform data length must be a multiple of 4 bytes");
         }
 
         let byte_len = std::mem::size_of_val(input) as u64;
         let limits = self.device.limits();
-        if byte_len > u64::from(limits.max_storage_buffer_binding_size) {
+        if byte_len > limits.max_storage_buffer_binding_size {
             bail!("Input exceeds the device storage-buffer binding limit");
         }
         if workgroups_x > limits.max_compute_workgroups_per_dimension {
