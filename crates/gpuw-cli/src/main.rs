@@ -377,7 +377,7 @@ fn main() -> Result<()> {
                     }
                     let cpu_ms = median(&mut cpu_samples);
                     let gpu_ms = median(&mut gpu_samples);
-                    let ratio = gpu_ms / cpu_ms;
+                    let ratio = gpu_ms / cpu_ms.max(f64::MIN_POSITIVE);
                     println!("{elements},{cpu_ms:.4},{gpu_ms:.4},{ratio:.3}");
                     samples.push(CalibrationSample {
                         elements,
