@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use gpuw_core::{ExecutionTarget, Transform, make_input};
+#[cfg(any(feature = "gpu", test))]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
 use std::fs;
