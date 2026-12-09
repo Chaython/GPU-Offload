@@ -478,7 +478,7 @@ fn main() -> Result<()> {
                             (false, None)
                         }
                     }
-                }
+                },
             };
             #[cfg(not(feature = "gpu"))]
             let use_gpu = match requested {
