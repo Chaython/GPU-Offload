@@ -29,6 +29,10 @@ pub fn should_try_gpu(elements: usize) -> bool {
     elements >= INITIAL_GPU_THRESHOLD_ELEMENTS
 }
 
+pub fn square(input: &[f32]) -> Vec<f32> {
+    input.par_iter().map(|&value| value * value).collect()
+}
+
 pub fn make_input(elements: usize) -> Vec<f32> {
     (0..elements)
         .map(|index| ((index % 10_000) as f32) / 10_000.0)
