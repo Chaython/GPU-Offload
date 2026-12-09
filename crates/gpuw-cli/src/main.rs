@@ -417,7 +417,8 @@ fn main() -> Result<()> {
                             verify_workload_output(workload, &cpu_output, &cpu_reference)?;
 
                             let start = Instant::now();
-                            let gpu_output = run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
+                            let gpu_output =
+                                run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
                             gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
                             verify_workload_output(workload, &gpu_output, &cpu_reference)?;
                         }
