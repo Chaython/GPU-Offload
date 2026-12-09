@@ -46,7 +46,7 @@ enum Command {
         #[arg(long, default_value_t = 64)]
         submission_pool_mib: u64,
     },
-    /// Measure CPU/GPU crossover on this adapter using the built-in transform.
+    /// Measure CPU/GPU crossover for a built-in workload on this adapter.
     Calibrate {
         /// First workload size in f32 elements.
         #[arg(long, default_value_t = 1_024)]
@@ -592,6 +592,13 @@ fn main() -> Result<()> {
             let elapsed = start.elapsed();
 
             let reference = workload.apply_cpu(&input, scale, bias);
+            if output.len() != reference.len() {
+                bail!(
+                    "Result length mismatch: expected {}, got {}",
+                    reference.len(),
+                    output.len()
+                );
+            }
             let max_error = output
                 .iter()
                 .zip(&reference)
@@ -602,6 +609,7 @@ fn main() -> Result<()> {
             }
 
             let total_ms = elapsed.as_secs_f64() * 1000.0;
+            println!("workload: {}", workload.profile_id());
             println!("target: {}", if use_gpu { "GPU" } else { "CPU (Rayon)" });
             println!("elements: {elements}");
             println!("iterations: {iterations} (+ 1 warm-up)");
