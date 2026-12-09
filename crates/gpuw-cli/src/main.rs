@@ -796,8 +796,14 @@ mod calibration_tests {
 
     #[test]
     fn workload_cpu_implementations_match_their_contracts() {
-        assert_eq!(Workload::Affine.apply_cpu(&[1.0, 2.0], 2.0, 1.0), vec![3.0, 5.0]);
-        assert_eq!(Workload::Square.apply_cpu(&[1.0, -2.0], 99.0, 42.0), vec![1.0, 4.0]);
+        assert_eq!(
+            Workload::Affine.apply_cpu(&[1.0, 2.0], 2.0, 1.0),
+            vec![3.0, 5.0]
+        );
+        assert_eq!(
+            Workload::Square.apply_cpu(&[1.0, -2.0], 99.0, 42.0),
+            vec![1.0, 4.0]
+        );
         assert!(Workload::Square.apply_cpu(&[], 1.0, 0.0).is_empty());
     }
 
