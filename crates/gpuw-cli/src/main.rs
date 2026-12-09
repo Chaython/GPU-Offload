@@ -546,6 +546,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "gpu", test))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CalibrationSample {
     elements: usize,
@@ -554,6 +555,7 @@ struct CalibrationSample {
     gpu_over_cpu: f64,
 }
 
+#[cfg(feature = "gpu")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CalibrationProfile {
     adapter: String,
@@ -562,12 +564,14 @@ struct CalibrationProfile {
     crossover_elements: Option<usize>,
 }
 
+#[cfg(feature = "gpu")]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CalibrationStore {
     version: u32,
     profiles: Vec<CalibrationProfile>,
 }
 
+#[cfg(any(feature = "gpu", test))]
 fn conservative_crossover(samples: &[CalibrationSample]) -> Option<usize> {
     samples.iter().enumerate().find_map(|(index, sample)| {
         samples[index..]
@@ -602,6 +606,9 @@ fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>>
     }
     let contents = fs::read_to_string(path)?;
     let store: CalibrationStore = serde_json::from_str(&contents)?;
+    if store.version != 1 {
+        bail!("Unsupported calibration profile version: {}", store.version);
+    }
     Ok(store
         .profiles
         .into_iter()
