@@ -572,7 +572,7 @@ struct CalibrationSample {
     gpu_over_cpu: f64,
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", test))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CalibrationProfile {
     adapter: String,
@@ -581,7 +581,7 @@ struct CalibrationProfile {
     crossover_elements: Option<usize>,
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", test))]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CalibrationStore {
     version: u32,
@@ -596,6 +596,43 @@ fn conservative_crossover(samples: &[CalibrationSample]) -> Option<usize> {
             .all(|candidate| candidate.gpu_over_cpu <= 0.95)
             .then_some(sample.elements)
     })
+}
+
+/// Reject profiles that could cause auto mode to select a backend using
+/// malformed, stale, or internally inconsistent measurements.
+#[cfg(any(feature = "gpu", test))]
+fn validate_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
+    if profile.adapter.trim().is_empty() || profile.workload.trim().is_empty() {
+        bail!("Calibration profile adapter and workload must not be empty");
+    }
+    if profile.samples.is_empty() {
+        bail!("Calibration profile must contain at least one sample");
+    }
+    let mut previous_elements = 0;
+    for sample in &profile.samples {
+        if sample.elements == 0 || sample.elements <= previous_elements {
+            bail!("Calibration sample sizes must be positive and strictly increasing");
+        }
+        previous_elements = sample.elements;
+        if !sample.cpu_median_ms.is_finite()
+            || sample.cpu_median_ms <= 0.0
+            || !sample.gpu_median_ms.is_finite()
+            || sample.gpu_median_ms <= 0.0
+            || !sample.gpu_over_cpu.is_finite()
+            || sample.gpu_over_cpu <= 0.0
+        {
+            bail!("Calibration timings and ratios must be finite and positive");
+        }
+        let measured_ratio = sample.gpu_median_ms / sample.cpu_median_ms;
+        let tolerance = 1.0e-9_f64.max(measured_ratio.abs() * 1.0e-6);
+        if (sample.gpu_over_cpu - measured_ratio).abs() > tolerance {
+            bail!("Calibration sample ratio does not match its recorded timings");
+        }
+    }
+    if profile.crossover_elements != conservative_crossover(&profile.samples) {
+        bail!("Calibration crossover does not match its recorded samples");
+    }
+    Ok(())
 }
 
 #[cfg(feature = "gpu")]
@@ -626,10 +663,14 @@ fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>>
     if store.version != 1 {
         bail!("Unsupported calibration profile version: {}", store.version);
     }
-    Ok(store
+    let profile = store
         .profiles
         .into_iter()
-        .find(|profile| profile.adapter == adapter && profile.workload == "affine-f32-v1"))
+        .find(|profile| profile.adapter == adapter && profile.workload == "affine-f32-v1");
+    if let Some(profile) = &profile {
+        validate_calibration_profile(profile)?;
+    }
+    Ok(profile)
 }
 
 #[cfg(feature = "gpu")]
@@ -650,6 +691,7 @@ fn save_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
     if store.version != 1 {
         bail!("Unsupported calibration profile version: {}", store.version);
     }
+    validate_calibration_profile(profile)?;
     store.profiles.retain(|existing| {
         existing.adapter != profile.adapter || existing.workload != profile.workload
     });
@@ -660,7 +702,16 @@ fn save_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
 
 #[cfg(test)]
 mod calibration_tests {
-    use super::{CalibrationSample, conservative_crossover};
+    use super::{CalibrationProfile, CalibrationSample, conservative_crossover, validate_calibration_profile};
+
+    fn profile(samples: Vec<CalibrationSample>) -> CalibrationProfile {
+        CalibrationProfile {
+            adapter: "test-adapter".into(),
+            workload: "affine-f32-v1".into(),
+            crossover_elements: conservative_crossover(&samples),
+            samples,
+        }
+    }
 
     fn sample(elements: usize, ratio: f64) -> CalibrationSample {
         CalibrationSample {
@@ -669,6 +720,52 @@ mod calibration_tests {
             gpu_median_ms: ratio,
             gpu_over_cpu: ratio,
         }
+    }
+
+    #[test]
+    fn valid_profile_is_accepted() {
+        let samples = vec![sample(1024, 1.2), sample(2048, 0.90), sample(4096, 0.92)];
+        assert!(validate_calibration_profile(&profile(samples)).is_ok());
+    }
+
+    #[test]
+    fn profile_rejects_non_increasing_sizes() {
+        let mut samples = vec![sample(1024, 1.2), sample(2048, 0.9)];
+        samples[1].elements = 1024;
+        assert!(validate_calibration_profile(&profile(samples)).is_err());
+    }
+
+    #[test]
+    fn profile_rejects_non_finite_or_non_positive_timings() {
+        let mut invalid = sample(1024, 0.9);
+        invalid.gpu_median_ms = f64::NAN;
+        assert!(validate_calibration_profile(&profile(vec![invalid])).is_err());
+
+        let mut invalid = sample(1024, 0.9);
+        invalid.cpu_median_ms = 0.0;
+        assert!(validate_calibration_profile(&profile(vec![invalid])).is_err());
+    }
+
+    #[test]
+    fn profile_rejects_ratio_that_disagrees_with_timings() {
+        let mut invalid = sample(1024, 0.9);
+        invalid.gpu_over_cpu = 0.5;
+        assert!(validate_calibration_profile(&profile(vec![invalid])).is_err());
+    }
+
+    #[test]
+    fn profile_rejects_stale_crossover_value() {
+        let samples = vec![sample(1024, 1.2), sample(2048, 0.9)];
+        let mut invalid = profile(samples);
+        invalid.crossover_elements = Some(1024);
+        assert!(validate_calibration_profile(&invalid).is_err());
+    }
+
+    #[test]
+    fn profile_rejects_empty_identity_and_samples() {
+        let mut invalid = profile(Vec::new());
+        invalid.adapter.clear();
+        assert!(validate_calibration_profile(&invalid).is_err());
     }
 
     #[test]
