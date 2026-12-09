@@ -363,18 +363,34 @@ fn main() -> Result<()> {
                     let warm_gpu = backend.transform(&input, scale, bias)?;
                     verify_transform_output(&warm_gpu, &cpu_reference)?;
 
+                    // Warm both paths, then alternate measurement order to reduce
+                    // systematic CPU-first/GPU-second thermal and scheduling bias.
+                    let warm_cpu = transform.apply(&input);
+                    verify_transform_output(&warm_cpu, &cpu_reference)?;
                     let mut cpu_samples = Vec::with_capacity(iterations);
                     let mut gpu_samples = Vec::with_capacity(iterations);
-                    for _ in 0..iterations {
-                        let start = Instant::now();
-                        let cpu_output = transform.apply(&input);
-                        cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                        verify_transform_output(&cpu_output, &cpu_reference)?;
+                    for iteration in 0..iterations {
+                        if iteration % 2 == 0 {
+                            let start = Instant::now();
+                            let gpu_output = backend.transform(&input, scale, bias)?;
+                            gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                            verify_transform_output(&gpu_output, &cpu_reference)?;
 
-                        let start = Instant::now();
-                        let gpu_output = backend.transform(&input, scale, bias)?;
-                        gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                        verify_transform_output(&gpu_output, &cpu_reference)?;
+                            let start = Instant::now();
+                            let cpu_output = transform.apply(&input);
+                            cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                            verify_transform_output(&cpu_output, &cpu_reference)?;
+                        } else {
+                            let start = Instant::now();
+                            let cpu_output = transform.apply(&input);
+                            cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                            verify_transform_output(&cpu_output, &cpu_reference)?;
+
+                            let start = Instant::now();
+                            let gpu_output = backend.transform(&input, scale, bias)?;
+                            gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                            verify_transform_output(&gpu_output, &cpu_reference)?;
+                        }
                     }
                     let cpu_ms = median(&mut cpu_samples);
                     let gpu_ms = median(&mut gpu_samples);
