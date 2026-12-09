@@ -624,8 +624,13 @@ fn validate_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
             bail!("Calibration timings and ratios must be finite and positive");
         }
         let measured_ratio = sample.gpu_median_ms / sample.cpu_median_ms;
+        if !measured_ratio.is_finite() || measured_ratio <= 0.0 {
+            bail!("Calibration timing ratio must be finite and positive");
+        }
         let tolerance = 1.0e-9_f64.max(measured_ratio.abs() * 1.0e-6);
-        if (sample.gpu_over_cpu - measured_ratio).abs() > tolerance {
+        if !tolerance.is_finite()
+            || (sample.gpu_over_cpu - measured_ratio).abs() > tolerance
+        {
             bail!("Calibration sample ratio does not match its recorded timings");
         }
     }
@@ -745,6 +750,15 @@ mod calibration_tests {
 
         let mut invalid = sample(1024, 0.9);
         invalid.cpu_median_ms = 0.0;
+        assert!(validate_calibration_profile(&profile(vec![invalid])).is_err());
+    }
+
+    #[test]
+    fn profile_rejects_ratio_overflow_from_extreme_timings() {
+        let mut invalid = sample(1024, 1.0);
+        invalid.cpu_median_ms = f64::MIN_POSITIVE;
+        invalid.gpu_median_ms = f64::MAX;
+        invalid.gpu_over_cpu = 1.0;
         assert!(validate_calibration_profile(&profile(vec![invalid])).is_err());
     }
 
