@@ -179,6 +179,10 @@ pub struct WgpuBackend {
     in_flight_bytes: Arc<AtomicU64>,
     readback_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
     max_readback_pool_bytes: u64,
+    readback_pool_hits: Arc<AtomicU64>,
+    readback_pool_misses: Arc<AtomicU64>,
+    readback_pool_returns: Arc<AtomicU64>,
+    readback_pool_evictions: Arc<AtomicU64>,
     submission_pool: Arc<Mutex<Vec<SubmissionBuffers>>>,
     max_submission_pool_bytes: Arc<AtomicU64>,
     submission_pool_hits: Arc<AtomicU64>,
@@ -233,6 +237,10 @@ impl WgpuBackend {
             in_flight_bytes: Arc::new(AtomicU64::new(0)),
             readback_pool: Arc::new(Mutex::new(Vec::new())),
             max_readback_pool_bytes: 64 * 1024 * 1024,
+            readback_pool_hits: Arc::new(AtomicU64::new(0)),
+            readback_pool_misses: Arc::new(AtomicU64::new(0)),
+            readback_pool_returns: Arc::new(AtomicU64::new(0)),
+            readback_pool_evictions: Arc::new(AtomicU64::new(0)),
             submission_pool: Arc::new(Mutex::new(Vec::new())),
             max_submission_pool_bytes: Arc::new(AtomicU64::new(64 * 1024 * 1024)),
             submission_pool_hits: Arc::new(AtomicU64::new(0)),
@@ -309,6 +317,7 @@ impl WgpuBackend {
                 let Some(buffer) = pool.pop() else {
                     break;
                 };
+                self.readback_pool_evictions.fetch_add(1, Ordering::Relaxed);
                 retained = retained.saturating_sub(buffer.size());
             }
         }
@@ -322,6 +331,26 @@ impl WgpuBackend {
     /// Return the number of currently available buffers in the split-phase readback pool.
     pub fn readback_pool_buffer_count(&self) -> usize {
         self.readback_pool.lock().map_or(0, |pool| pool.len())
+    }
+
+    /// Return cumulative split-phase readback-pool acquisition hits.
+    pub fn readback_pool_hits(&self) -> u64 {
+        self.readback_pool_hits.load(Ordering::Relaxed)
+    }
+
+    /// Return cumulative split-phase readback-pool acquisition misses.
+    pub fn readback_pool_misses(&self) -> u64 {
+        self.readback_pool_misses.load(Ordering::Relaxed)
+    }
+
+    /// Return completed readback buffers retained by the pool.
+    pub fn readback_pool_returns(&self) -> u64 {
+        self.readback_pool_returns.load(Ordering::Relaxed)
+    }
+
+    /// Return readback buffers discarded at the cap or during cap reduction.
+    pub fn readback_pool_evictions(&self) -> u64 {
+        self.readback_pool_evictions.load(Ordering::Relaxed)
     }
 
     /// Return the total capacity of currently available split-phase readback buffers.
@@ -932,15 +961,20 @@ impl WgpuBackend {
             let input = &buffers.input;
             let output = &buffers.output;
             let params = &buffers.params;
-            let readback = {
+            let pooled_readback = {
                 let mut pool = self
                     .readback_pool
                     .lock()
                     .map_err(|_| anyhow::anyhow!("GPU readback pool mutex poisoned"))?;
                 best_fit_buffer_index(pool.iter().map(|buffer| buffer.size()), byte_len)
                     .map(|index| pool.swap_remove(index))
+            };
+            if pooled_readback.is_some() {
+                self.readback_pool_hits.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.readback_pool_misses.fetch_add(1, Ordering::Relaxed);
             }
-            .unwrap_or_else(|| {
+            let readback = pooled_readback.unwrap_or_else(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("pooled-in-flight-kernel-readback"),
                     size: byte_len,
@@ -1131,6 +1165,8 @@ impl WgpuBackend {
 
         let mut outputs = vec![Vec::new(); pending.readbacks.len()];
         let readback_pool = Arc::clone(&pending.readback_pool);
+        let readback_pool_returns = Arc::clone(&self.readback_pool_returns);
+        let readback_pool_evictions = Arc::clone(&self.readback_pool_evictions);
         let mapped_indices: std::collections::HashSet<_> = mapped.into_iter().collect();
         for (index, item) in pending.readbacks.into_iter().enumerate() {
             if let Some((buffer, elements)) = item {
@@ -1151,6 +1187,9 @@ impl WgpuBackend {
                         .fold(0_u64, |total, item| total.saturating_add(item.size()));
                     if can_retain_buffer(retained, buffer.size(), self.max_readback_pool_bytes) {
                         pool.push(buffer);
+                        readback_pool_returns.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        readback_pool_evictions.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
