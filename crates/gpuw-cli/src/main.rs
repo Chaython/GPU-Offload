@@ -795,6 +795,13 @@ mod calibration_tests {
     }
 
     #[test]
+    fn workload_cpu_implementations_match_their_contracts() {
+        assert_eq!(Workload::Affine.apply_cpu(&[1.0, 2.0], 2.0, 1.0), vec![3.0, 5.0]);
+        assert_eq!(Workload::Square.apply_cpu(&[1.0, -2.0], 99.0, 42.0), vec![1.0, 4.0]);
+        assert!(Workload::Square.apply_cpu(&[], 1.0, 0.0).is_empty());
+    }
+
+    #[test]
     fn calibration_profiles_are_isolated_by_workload() {
         let affine_samples = vec![sample(1024, 0.8)];
         let square_samples = vec![sample(1024, 1.2)];
@@ -906,6 +913,9 @@ fn run_workload_gpu(
     scale: f32,
     bias: f32,
 ) -> Result<Vec<f32>> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
     match workload {
         Workload::Affine => backend.transform(input, scale, bias),
         Workload::Square => {
