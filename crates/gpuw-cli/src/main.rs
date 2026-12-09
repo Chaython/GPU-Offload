@@ -89,19 +89,65 @@ enum Workload {
     Square,
 }
 
+#[derive(Clone, Copy)]
+struct WorkloadDescriptor {
+    profile_id: &'static str,
+    cpu: fn(&[f32], f32, f32) -> Vec<f32>,
+    #[cfg(feature = "gpu")]
+    gpu: GpuWorkload,
+}
+
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy)]
+enum GpuWorkload {
+    AffineTransform,
+    Wgsl {
+        source: &'static str,
+        entry: &'static str,
+        workgroup_size: u32,
+    },
+}
+
+fn affine_cpu(input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
+    Transform { scale, bias }.apply(input)
+}
+
+fn square_cpu(input: &[f32], _scale: f32, _bias: f32) -> Vec<f32> {
+    square(input)
+}
+
+const AFFINE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
+    profile_id: "affine-f32-v1",
+    cpu: affine_cpu,
+    #[cfg(feature = "gpu")]
+    gpu: GpuWorkload::AffineTransform,
+};
+
+const SQUARE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
+    profile_id: "square-f32-v1",
+    cpu: square_cpu,
+    #[cfg(feature = "gpu")]
+    gpu: GpuWorkload::Wgsl {
+        source: include_str!("../../../examples/square.wgsl"),
+        entry: "main",
+        workgroup_size: 256,
+    },
+};
+
 impl Workload {
-    fn profile_id(self) -> &'static str {
+    fn descriptor(self) -> &'static WorkloadDescriptor {
         match self {
-            Self::Affine => "affine-f32-v1",
-            Self::Square => "square-f32-v1",
+            Self::Affine => &AFFINE_WORKLOAD,
+            Self::Square => &SQUARE_WORKLOAD,
         }
     }
 
+    fn profile_id(self) -> &'static str {
+        self.descriptor().profile_id
+    }
+
     fn apply_cpu(self, input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
-        match self {
-            Self::Affine => Transform { scale, bias }.apply(input),
-            Self::Square => square(input),
-        }
+        (self.descriptor().cpu)(input, scale, bias)
     }
 }
 
@@ -795,6 +841,16 @@ mod calibration_tests {
     }
 
     #[test]
+    fn workload_descriptors_have_stable_distinct_profile_ids() {
+        assert_eq!(Workload::Affine.descriptor().profile_id, "affine-f32-v1");
+        assert_eq!(Workload::Square.descriptor().profile_id, "square-f32-v1");
+        assert_ne!(
+            Workload::Affine.descriptor().profile_id,
+            Workload::Square.descriptor().profile_id
+        );
+    }
+
+    #[test]
     fn workload_cpu_implementations_match_their_contracts() {
         assert_eq!(
             Workload::Affine.apply_cpu(&[1.0, 2.0], 2.0, 1.0),
@@ -922,20 +978,23 @@ fn run_workload_gpu(
     if input.is_empty() {
         return Ok(Vec::new());
     }
-    match workload {
-        Workload::Affine => backend.transform(input, scale, bias),
-        Workload::Square => {
+    match workload.descriptor().gpu {
+        GpuWorkload::AffineTransform => backend.transform(input, scale, bias),
+        GpuWorkload::Wgsl {
+            source,
+            entry,
+            workgroup_size,
+        } => {
             if input.len() > u32::MAX as usize {
                 bail!("Element count exceeds the GPU shader indexing limit");
             }
-            let shader = include_str!("../../../examples/square.wgsl");
             let uniform = [input.len() as u32, 0, 0, 0];
             backend.run_f32_kernel(
-                shader,
-                "main",
+                source,
+                entry,
                 input,
                 bytemuck::cast_slice(&uniform),
-                (input.len() as u32).div_ceil(256),
+                (input.len() as u32).div_ceil(workgroup_size),
             )
         }
     }
