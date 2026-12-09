@@ -267,6 +267,13 @@ fn main() -> Result<()> {
                     backend.max_readback_pool_bytes()
                 );
                 println!(
+                    "readback-pool reuse: {} hits, {} misses, {} returned, {} evicted",
+                    backend.readback_pool_hits(),
+                    backend.readback_pool_misses(),
+                    backend.readback_pool_returns(),
+                    backend.readback_pool_evictions()
+                );
+                println!(
                     "split-phase submission pool: {} bytes retained",
                     backend.submission_pool_bytes()
                 );
