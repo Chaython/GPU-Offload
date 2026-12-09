@@ -181,6 +181,10 @@ pub struct WgpuBackend {
     max_readback_pool_bytes: u64,
     submission_pool: Arc<Mutex<Vec<SubmissionBuffers>>>,
     max_submission_pool_bytes: Arc<AtomicU64>,
+    submission_pool_hits: Arc<AtomicU64>,
+    submission_pool_misses: Arc<AtomicU64>,
+    submission_pool_returns: Arc<AtomicU64>,
+    submission_pool_evictions: Arc<AtomicU64>,
 }
 
 impl WgpuBackend {
@@ -231,6 +235,10 @@ impl WgpuBackend {
             max_readback_pool_bytes: 64 * 1024 * 1024,
             submission_pool: Arc::new(Mutex::new(Vec::new())),
             max_submission_pool_bytes: Arc::new(AtomicU64::new(64 * 1024 * 1024)),
+            submission_pool_hits: Arc::new(AtomicU64::new(0)),
+            submission_pool_misses: Arc::new(AtomicU64::new(0)),
+            submission_pool_returns: Arc::new(AtomicU64::new(0)),
+            submission_pool_evictions: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -341,6 +349,7 @@ impl WgpuBackend {
                 let Some(buffers) = pool.pop() else {
                     break;
                 };
+                self.submission_pool_evictions.fetch_add(1, Ordering::Relaxed);
                 retained = retained.saturating_sub(
                     buffers
                         .capacity_bytes
@@ -354,6 +363,27 @@ impl WgpuBackend {
     /// Return the configured split-phase submission-pool retention limit.
     pub fn max_submission_pool_bytes(&self) -> u64 {
         self.max_submission_pool_bytes.load(Ordering::Acquire)
+    }
+
+    /// Return the number of split-phase submissions that reused pooled buffers.
+    pub fn submission_pool_hits(&self) -> u64 {
+        self.submission_pool_hits.load(Ordering::Relaxed)
+    }
+
+    /// Return the number of split-phase submissions that allocated fresh buffers.
+    pub fn submission_pool_misses(&self) -> u64 {
+        self.submission_pool_misses.load(Ordering::Relaxed)
+    }
+
+    /// Return the number of completed submission buffers retained by the pool.
+    pub fn submission_pool_returns(&self) -> u64 {
+        self.submission_pool_returns.load(Ordering::Relaxed)
+    }
+
+    /// Return the number of buffers discarded because the pool retention cap was reached.
+    /// This also includes buffers evicted when lowering the configured cap.
+    pub fn submission_pool_evictions(&self) -> u64 {
+        self.submission_pool_evictions.load(Ordering::Relaxed)
     }
 
     /// Return the capacity of currently available split-phase submission buffers.
@@ -871,6 +901,11 @@ impl WgpuBackend {
                     .map(|(index, _)| index);
                 index.map(|index| pool.swap_remove(index))
             };
+            if pooled.is_some() {
+                self.submission_pool_hits.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.submission_pool_misses.fetch_add(1, Ordering::Relaxed);
+            }
             let buffers = pooled.unwrap_or_else(|| SubmissionBuffers {
                 capacity_bytes: byte_len,
                 uniform_capacity: uniform_len,
@@ -977,6 +1012,8 @@ impl WgpuBackend {
         let completion_permit = Arc::clone(&permit);
         let submission_pool = Arc::clone(&self.submission_pool);
         let pool_limit = Arc::clone(&self.max_submission_pool_bytes);
+        let pool_returns = Arc::clone(&self.submission_pool_returns);
+        let pool_evictions = Arc::clone(&self.submission_pool_evictions);
         self.queue.on_submitted_work_done(move || {
             let Ok(mut pool) = submission_pool.lock() else {
                 return;
@@ -995,6 +1032,9 @@ impl WgpuBackend {
                 });
                 if can_retain_buffer(retained, bytes, pool_limit.load(Ordering::Acquire)) {
                     pool.push(buffers);
+                    pool_returns.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    pool_evictions.fetch_add(1, Ordering::Relaxed);
                 }
             }
             // Release the in-flight reservation only after returned buffers are
