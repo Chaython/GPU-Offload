@@ -1,9 +1,10 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{ExecutionTarget, Transform, make_input, should_try_gpu};
+use gpuw_core::{ExecutionTarget, Transform, make_input};
 #[cfg(feature = "gpu")]
 use std::fs;
 use std::{path::PathBuf, time::Instant};
+use serde::{Deserialize, Serialize};
 
 #[derive(Parser)]
 #[command(name = "gpuw", about = "CPU/GPU workload execution prototype")]
@@ -354,7 +355,7 @@ fn main() -> Result<()> {
                 );
                 println!("elements,cpu_median_ms,gpu_median_ms,gpu_over_cpu");
                 let mut elements = min_elements;
-                let mut crossover_candidates = Vec::new();
+                let mut samples = Vec::new();
                 while elements <= max_elements {
                     let input = make_input(elements);
                     let cpu_reference = transform.apply(&input);
@@ -378,9 +379,12 @@ fn main() -> Result<()> {
                     let gpu_ms = median(&mut gpu_samples);
                     let ratio = gpu_ms / cpu_ms;
                     println!("{elements},{cpu_ms:.4},{gpu_ms:.4},{ratio:.3}");
-                    if ratio < 1.0 {
-                        crossover_candidates.push(elements);
-                    }
+                    samples.push(CalibrationSample {
+                        elements,
+                        cpu_median_ms: cpu_ms,
+                        gpu_median_ms: gpu_ms,
+                        gpu_over_cpu: ratio,
+                    });
                     if elements == max_elements {
                         break;
                     }
@@ -393,20 +397,20 @@ fn main() -> Result<()> {
                         elements = max_elements;
                     }
                 }
-                if let Some(first) = crossover_candidates.first() {
-                    println!(
-                        "observed GPU-faster sizes: {} through {} elements (sampled)",
-                        first,
-                        crossover_candidates.last().unwrap()
-                    );
-                    println!(
-                        "first sampled GPU win: {first} elements; this is workload/adapter/power-state specific, not a universal auto threshold"
-                    );
+                let crossover_elements = conservative_crossover(&samples);
+                let profile = CalibrationProfile {
+                    adapter: backend.adapter_name().to_owned(),
+                    workload: "affine-f32-v1".to_owned(),
+                    samples,
+                    crossover_elements,
+                };
+                save_calibration_profile(&profile)?;
+                if let Some(first) = profile.crossover_elements {
+                    println!("conservative sampled GPU crossover: {first} elements");
                 } else {
-                    println!(
-                        "no sampled size was faster on GPU end-to-end; retain CPU for this workload under these conditions"
-                    );
+                    println!("no stable GPU crossover found; auto will keep this workload on CPU");
                 }
+                println!("saved adapter profile: {}", calibration_profile_path()?.display());
                 println!(
                     "timings include CPU scheduling or GPU upload, dispatch, synchronization and readback; adapter/device and first-use initialization are excluded"
                 );
@@ -435,22 +439,38 @@ fn main() -> Result<()> {
                 Target::Gpu => ExecutionTarget::Gpu,
                 Target::Auto => ExecutionTarget::Auto,
             };
-            let use_gpu = match requested {
-                ExecutionTarget::Cpu => false,
-                ExecutionTarget::Gpu => true,
-                ExecutionTarget::Auto => should_try_gpu(elements),
-            };
-
             #[cfg(feature = "gpu")]
-            let mut gpu_backend = if use_gpu {
-                Some(gpuw_backend_wgpu::WgpuBackend::new()?)
-            } else {
-                None
+            let (use_gpu, mut gpu_backend) = match requested {
+                ExecutionTarget::Cpu => (false, None),
+                ExecutionTarget::Gpu => (true, Some(gpuw_backend_wgpu::WgpuBackend::new()?)),
+                ExecutionTarget::Auto => {
+                    let backend = gpuw_backend_wgpu::WgpuBackend::new()?;
+                    let profile = load_calibration_profile(backend.adapter_name())?;
+                    let threshold = profile.and_then(|item| item.crossover_elements);
+                    let selected = threshold.is_some_and(|minimum| elements >= minimum);
+                    if selected {
+                        println!(
+                            "auto: using calibrated GPU profile for {} (crossover: {} elements)",
+                            backend.adapter_name(),
+                            threshold.unwrap()
+                        );
+                        (true, Some(backend))
+                    } else {
+                        println!(
+                            "auto: using CPU; no matching calibrated GPU crossover for {} at {elements} elements",
+                            backend.adapter_name()
+                        );
+                        (false, None)
+                    }
+                }
             };
             #[cfg(not(feature = "gpu"))]
-            if use_gpu {
-                bail!("GPU target requested but GPU feature is disabled; use --features gpu");
-            }
+            let use_gpu = match requested {
+                ExecutionTarget::Cpu | ExecutionTarget::Auto => false,
+                ExecutionTarget::Gpu => {
+                    bail!("GPU target requested but GPU feature is disabled; use --features gpu")
+                }
+            };
 
             let _warmup = if use_gpu {
                 #[cfg(feature = "gpu")]
@@ -509,6 +529,134 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CalibrationSample {
+    elements: usize,
+    cpu_median_ms: f64,
+    gpu_median_ms: f64,
+    gpu_over_cpu: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CalibrationProfile {
+    adapter: String,
+    workload: String,
+    samples: Vec<CalibrationSample>,
+    crossover_elements: Option<usize>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct CalibrationStore {
+    version: u32,
+    profiles: Vec<CalibrationProfile>,
+}
+
+fn conservative_crossover(samples: &[CalibrationSample]) -> Option<usize> {
+    samples.iter().enumerate().find_map(|(index, sample)| {
+        samples[index..]
+            .iter()
+            .all(|candidate| candidate.gpu_over_cpu <= 0.95)
+            .then_some(sample.elements)
+    })
+}
+
+#[cfg(feature = "gpu")]
+fn calibration_profile_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("GPUW_CALIBRATION_FILE") {
+        return Ok(PathBuf::from(path));
+    }
+    #[cfg(windows)]
+    let root = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("APPDATA is not set; set GPUW_CALIBRATION_FILE"))?;
+    #[cfg(not(windows))]
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or_else(|| anyhow::anyhow!("No config directory found; set GPUW_CALIBRATION_FILE"))?;
+    Ok(root.join("GPU-Offload").join("calibration.json"))
+}
+
+#[cfg(feature = "gpu")]
+fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>> {
+    let path = calibration_profile_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let contents = fs::read_to_string(path)?;
+    let store: CalibrationStore = serde_json::from_str(&contents)?;
+    Ok(store.profiles.into_iter().find(|profile| {
+        profile.adapter == adapter && profile.workload == "affine-f32-v1"
+    }))
+}
+
+#[cfg(feature = "gpu")]
+fn save_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
+    let path = calibration_profile_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Calibration profile path has no parent directory"))?;
+    fs::create_dir_all(parent)?;
+    let mut store = if path.exists() {
+        serde_json::from_slice::<CalibrationStore>(&fs::read(&path)?)?
+    } else {
+        CalibrationStore {
+            version: 1,
+            profiles: Vec::new(),
+        }
+    };
+    if store.version != 1 {
+        bail!("Unsupported calibration profile version: {}", store.version);
+    }
+    store.profiles.retain(|existing| {
+        existing.adapter != profile.adapter || existing.workload != profile.workload
+    });
+    store.profiles.push(profile.clone());
+    fs::write(path, serde_json::to_vec_pretty(&store)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod calibration_tests {
+    use super::{CalibrationSample, conservative_crossover};
+
+    fn sample(elements: usize, ratio: f64) -> CalibrationSample {
+        CalibrationSample {
+            elements,
+            cpu_median_ms: 1.0,
+            gpu_median_ms: ratio,
+            gpu_over_cpu: ratio,
+        }
+    }
+
+    #[test]
+    fn crossover_requires_consistent_gpu_advantage_with_noise_margin() {
+        let samples = vec![
+            sample(1024, 1.4),
+            sample(2048, 0.90),
+            sample(4096, 0.92),
+            sample(8192, 0.80),
+        ];
+        assert_eq!(conservative_crossover(&samples), Some(2048));
+    }
+
+    #[test]
+    fn crossover_rejects_isolated_gpu_win_and_noisy_tail() {
+        let samples = vec![
+            sample(1024, 0.90),
+            sample(2048, 1.02),
+            sample(4096, 0.80),
+        ];
+        assert_eq!(conservative_crossover(&samples), Some(4096));
+    }
+
+    #[test]
+    fn crossover_is_none_without_a_five_percent_gpu_advantage() {
+        let samples = vec![sample(1024, 0.98), sample(2048, 1.0)];
+        assert_eq!(conservative_crossover(&samples), None);
+    }
 }
 
 #[cfg(feature = "gpu")]
