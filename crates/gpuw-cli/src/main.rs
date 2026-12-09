@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{ExecutionTarget, Transform, make_input};
+use gpuw_core::{ExecutionTarget, Transform, make_input, square};
 #[cfg(any(feature = "gpu", test))]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
@@ -54,6 +54,9 @@ enum Command {
         /// Largest workload size in f32 elements; sizes double until this bound.
         #[arg(long, default_value_t = 4_194_304)]
         max_elements: usize,
+        /// Workload to calibrate; profiles are stored independently.
+        #[arg(long, value_enum, default_value_t = Workload::Affine)]
+        workload: Workload,
         /// Timed repetitions per backend and size (median is reported).
         #[arg(long, default_value_t = 7)]
         iterations: usize,
@@ -65,6 +68,9 @@ enum Command {
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
         target: Target,
+        /// Workload whose matching calibration profile controls auto selection.
+        #[arg(long, value_enum, default_value_t = Workload::Affine)]
+        workload: Workload,
         #[arg(long, default_value_t = 1_000_000)]
         elements: usize,
         #[arg(long, default_value_t = 2.0)]
@@ -75,6 +81,28 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         iterations: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Workload {
+    Affine,
+    Square,
+}
+
+impl Workload {
+    fn profile_id(self) -> &'static str {
+        match self {
+            Self::Affine => "affine-f32-v1",
+            Self::Square => "square-f32-v1",
+        }
+    }
+
+    fn apply_cpu(self, input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
+        match self {
+            Self::Affine => Transform { scale, bias }.apply(input),
+            Self::Square => square(input),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -333,6 +361,7 @@ fn main() -> Result<()> {
         Command::Calibrate {
             min_elements,
             max_elements,
+            workload,
             iterations,
             scale,
             bias,
@@ -348,8 +377,8 @@ fn main() -> Result<()> {
             #[cfg(feature = "gpu")]
             {
                 let mut backend = gpuw_backend_wgpu::WgpuBackend::new()?;
-                let transform = Transform { scale, bias };
                 println!("adapter: {}", backend.adapter_name());
+                println!("workload: {}", workload.profile_id());
                 println!(
                     "calibration: geometric sweep, {} timed repetitions per backend",
                     iterations
@@ -359,37 +388,37 @@ fn main() -> Result<()> {
                 let mut samples = Vec::new();
                 while elements <= max_elements {
                     let input = make_input(elements);
-                    let cpu_reference = transform.apply(&input);
-                    let warm_gpu = backend.transform(&input, scale, bias)?;
-                    verify_transform_output(&warm_gpu, &cpu_reference)?;
+                    let cpu_reference = workload.apply_cpu(&input, scale, bias);
+                    let warm_gpu = run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
+                    verify_workload_output(workload, &warm_gpu, &cpu_reference)?;
 
                     // Warm both paths, then alternate measurement order to reduce
                     // systematic CPU-first/GPU-second thermal and scheduling bias.
-                    let warm_cpu = transform.apply(&input);
-                    verify_transform_output(&warm_cpu, &cpu_reference)?;
+                    let warm_cpu = workload.apply_cpu(&input, scale, bias);
+                    verify_workload_output(workload, &warm_cpu, &cpu_reference)?;
                     let mut cpu_samples = Vec::with_capacity(iterations);
                     let mut gpu_samples = Vec::with_capacity(iterations);
                     for iteration in 0..iterations {
                         if iteration % 2 == 0 {
                             let start = Instant::now();
-                            let gpu_output = backend.transform(&input, scale, bias)?;
+                            let gpu_output = run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
                             gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                            verify_transform_output(&gpu_output, &cpu_reference)?;
+                            verify_workload_output(workload, &gpu_output, &cpu_reference)?;
 
                             let start = Instant::now();
-                            let cpu_output = transform.apply(&input);
+                            let cpu_output = workload.apply_cpu(&input, scale, bias);
                             cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                            verify_transform_output(&cpu_output, &cpu_reference)?;
+                            verify_workload_output(workload, &cpu_output, &cpu_reference)?;
                         } else {
                             let start = Instant::now();
-                            let cpu_output = transform.apply(&input);
+                            let cpu_output = workload.apply_cpu(&input, scale, bias);
                             cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                            verify_transform_output(&cpu_output, &cpu_reference)?;
+                            verify_workload_output(workload, &cpu_output, &cpu_reference)?;
 
                             let start = Instant::now();
-                            let gpu_output = backend.transform(&input, scale, bias)?;
+                            let gpu_output = run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
                             gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
-                            verify_transform_output(&gpu_output, &cpu_reference)?;
+                            verify_workload_output(workload, &gpu_output, &cpu_reference)?;
                         }
                     }
                     let cpu_ms = median(&mut cpu_samples);
@@ -417,7 +446,7 @@ fn main() -> Result<()> {
                 let crossover_elements = conservative_crossover(&samples);
                 let profile = CalibrationProfile {
                     adapter: backend.adapter_identity().to_owned(),
-                    workload: "affine-f32-v1".to_owned(),
+                    workload: workload.profile_id().to_owned(),
                     samples,
                     crossover_elements,
                 };
@@ -437,12 +466,13 @@ fn main() -> Result<()> {
             }
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (min_elements, max_elements, iterations, scale, bias);
+                let _ = (min_elements, max_elements, workload, iterations, scale, bias);
                 bail!("Calibration requires --features gpu");
             }
         }
         Command::Bench {
             target,
+            workload,
             elements,
             scale,
             bias,
@@ -469,7 +499,7 @@ fn main() -> Result<()> {
                         (false, None)
                     }
                     Ok(backend) => {
-                        let profile = match load_calibration_profile(backend.adapter_identity()) {
+                        let profile = match load_calibration_profile(backend.adapter_identity(), workload.profile_id()) {
                             Ok(profile) => profile,
                             Err(error) => {
                                 eprintln!("Ignoring unreadable calibration profile: {error:#}");
@@ -517,7 +547,7 @@ fn main() -> Result<()> {
                     unreachable!()
                 }
             } else {
-                transform.apply(&input)
+                workload.apply_cpu(&input, scale, bias)
             };
 
             let start = Instant::now();
@@ -536,12 +566,12 @@ fn main() -> Result<()> {
                         unreachable!()
                     }
                 } else {
-                    transform.apply(&input)
+                    workload.apply_cpu(&input, scale, bias)
                 };
             }
             let elapsed = start.elapsed();
 
-            let reference = transform.apply(&input);
+            let reference = workload.apply_cpu(&input, scale, bias);
             let max_error = output
                 .iter()
                 .zip(&reference)
@@ -656,7 +686,7 @@ fn calibration_profile_path() -> Result<PathBuf> {
 }
 
 #[cfg(feature = "gpu")]
-fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>> {
+fn load_calibration_profile(adapter: &str, workload: &str) -> Result<Option<CalibrationProfile>> {
     let path = calibration_profile_path()?;
     if !path.exists() {
         return Ok(None);
@@ -669,7 +699,7 @@ fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>>
     let profile = store
         .profiles
         .into_iter()
-        .find(|profile| profile.adapter == adapter && profile.workload == "affine-f32-v1");
+        .find(|profile| profile.adapter == adapter && profile.workload == workload);
     if let Some(profile) = &profile {
         validate_calibration_profile(profile)?;
     }
