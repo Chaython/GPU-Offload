@@ -1,9 +1,9 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use gpuw_core::{ExecutionTarget, Transform, make_input};
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
 use std::fs;
-use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Instant};
 
 #[derive(Parser)]
