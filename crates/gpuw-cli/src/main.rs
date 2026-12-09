@@ -336,7 +336,9 @@ fn main() -> Result<()> {
             bias,
         } => {
             if min_elements == 0 || max_elements < min_elements || iterations == 0 {
-                bail!("Calibration requires min-elements > 0, max-elements >= min-elements, and iterations >= 1");
+                bail!(
+                    "Calibration requires min-elements > 0, max-elements >= min-elements, and iterations >= 1"
+                );
             }
             if max_elements > u32::MAX as usize {
                 bail!("Maximum calibration size exceeds the GPU shader indexing limit");
@@ -346,7 +348,10 @@ fn main() -> Result<()> {
                 let mut backend = gpuw_backend_wgpu::WgpuBackend::new()?;
                 let transform = Transform { scale, bias };
                 println!("adapter: {}", backend.adapter_name());
-                println!("calibration: geometric sweep, {} timed repetitions per backend", iterations);
+                println!(
+                    "calibration: geometric sweep, {} timed repetitions per backend",
+                    iterations
+                );
                 println!("elements,cpu_median_ms,gpu_median_ms,gpu_over_cpu");
                 let mut elements = min_elements;
                 let mut crossover_candidates = Vec::new();
@@ -389,12 +394,22 @@ fn main() -> Result<()> {
                     }
                 }
                 if let Some(first) = crossover_candidates.first() {
-                    println!("observed GPU-faster sizes: {} through {} elements (sampled)", first, crossover_candidates.last().unwrap());
-                    println!("first sampled GPU win: {first} elements; this is workload/adapter/power-state specific, not a universal auto threshold");
+                    println!(
+                        "observed GPU-faster sizes: {} through {} elements (sampled)",
+                        first,
+                        crossover_candidates.last().unwrap()
+                    );
+                    println!(
+                        "first sampled GPU win: {first} elements; this is workload/adapter/power-state specific, not a universal auto threshold"
+                    );
                 } else {
-                    println!("no sampled size was faster on GPU end-to-end; retain CPU for this workload under these conditions");
+                    println!(
+                        "no sampled size was faster on GPU end-to-end; retain CPU for this workload under these conditions"
+                    );
                 }
-                println!("timings include CPU scheduling or GPU upload, dispatch, synchronization and readback; adapter/device and first-use initialization are excluded");
+                println!(
+                    "timings include CPU scheduling or GPU upload, dispatch, synchronization and readback; adapter/device and first-use initialization are excluded"
+                );
             }
             #[cfg(not(feature = "gpu"))]
             {
@@ -499,9 +514,15 @@ fn main() -> Result<()> {
 #[cfg(feature = "gpu")]
 fn verify_transform_output(actual: &[f32], expected: &[f32]) -> Result<()> {
     if actual.len() != expected.len() {
-        bail!("Transform output length mismatch: expected {}, got {}", expected.len(), actual.len());
+        bail!(
+            "Transform output length mismatch: expected {}, got {}",
+            expected.len(),
+            actual.len()
+        );
     }
-    let max_error = actual.iter().zip(expected)
+    let max_error = actual
+        .iter()
+        .zip(expected)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f32, f32::max);
     if max_error > 1.0e-4 {
