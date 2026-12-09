@@ -275,6 +275,13 @@ fn main() -> Result<()> {
                     backend.max_submission_pool_bytes()
                 );
                 println!(
+                    "submission-pool reuse: {} hits, {} misses, {} returned, {} evicted",
+                    backend.submission_pool_hits(),
+                    backend.submission_pool_misses(),
+                    backend.submission_pool_returns(),
+                    backend.submission_pool_evictions()
+                );
+                println!(
                     "reusable GPU buffers retained: {} bytes",
                     backend.retained_buffer_bytes()
                 );
