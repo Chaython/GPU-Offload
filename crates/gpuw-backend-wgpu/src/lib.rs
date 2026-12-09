@@ -169,6 +169,7 @@ pub struct WgpuBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_name: String,
+    adapter_identity: String,
     scratch: Option<ScratchBuffers>,
     batch_slots: Vec<BatchSlot>,
     pipelines: HashMap<(String, String), wgpu::ComputePipeline>,
@@ -227,6 +228,10 @@ impl WgpuBackend {
             device,
             queue,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
+            adapter_identity: format!(
+                "{}|{}|{}|{:?}|{:?}|{}|{}",
+                info.name, info.vendor, info.device, info.device_type, info.backend, info.driver, info.driver_info
+            ),
             scratch: None,
             batch_slots: Vec::new(),
             pipelines: HashMap::new(),
@@ -252,6 +257,12 @@ impl WgpuBackend {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// Stable-enough local calibration key including adapter and driver identity.
+    /// This is intentionally not a portable hardware identifier.
+    pub fn adapter_identity(&self) -> &str {
+        &self.adapter_identity
     }
 
     /// Set the maximum number of submitted batches that may await collection.
