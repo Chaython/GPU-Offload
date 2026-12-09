@@ -702,7 +702,9 @@ fn save_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
 
 #[cfg(test)]
 mod calibration_tests {
-    use super::{CalibrationProfile, CalibrationSample, conservative_crossover, validate_calibration_profile};
+    use super::{
+        CalibrationProfile, CalibrationSample, conservative_crossover, validate_calibration_profile,
+    };
 
     fn profile(samples: Vec<CalibrationSample>) -> CalibrationProfile {
         CalibrationProfile {
