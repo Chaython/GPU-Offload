@@ -230,7 +230,13 @@ impl WgpuBackend {
             adapter_name: format!("{} ({:?})", info.name, info.backend),
             adapter_identity: format!(
                 "{}|{}|{}|{:?}|{:?}|{}|{}",
-                info.name, info.vendor, info.device, info.device_type, info.backend, info.driver, info.driver_info
+                info.name,
+                info.vendor,
+                info.device,
+                info.device_type,
+                info.backend,
+                info.driver,
+                info.driver_info,
             ),
             scratch: None,
             batch_slots: Vec::new(),
