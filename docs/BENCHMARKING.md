@@ -9,7 +9,7 @@ Run release builds and compare CPU/GPU at multiple sizes. The CLI performs one w
     cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
     cargo run --release -p gpuw-cli --features gpu -- bench-batch --jobs 8 --elements 262144 --iterations 10 --in-flight 3
 
-Auto uses a placeholder threshold, not a measured universal crossover. One workload is not representative of arbitrary applications.
+`--target auto` now uses a persisted calibration profile only when the current adapter has a matching `affine-f32-v1` profile; without one it conservatively selects CPU. Profiles are stored in `%APPDATA%\\GPU-Offload\\calibration.json` on Windows or `$XDG_CONFIG_HOME/GPU-Offload/calibration.json` (falling back to `~/.config`) elsewhere. Set `GPUW_CALIBRATION_FILE` to override the path. Profiles are adapter-name and workload-version scoped; they are local hints, not portable guarantees. One workload is not representative of arbitrary applications.
 
 ## Per-adapter crossover calibration
 
