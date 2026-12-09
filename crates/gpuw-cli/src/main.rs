@@ -446,24 +446,36 @@ fn main() -> Result<()> {
             let (use_gpu, mut gpu_backend) = match requested {
                 ExecutionTarget::Cpu => (false, None),
                 ExecutionTarget::Gpu => (true, Some(gpuw_backend_wgpu::WgpuBackend::new()?)),
-                ExecutionTarget::Auto => {
-                    let backend = gpuw_backend_wgpu::WgpuBackend::new()?;
-                    let profile = load_calibration_profile(backend.adapter_name())?;
-                    let threshold = profile.and_then(|item| item.crossover_elements);
-                    let selected = threshold.is_some_and(|minimum| elements >= minimum);
-                    if selected {
-                        println!(
-                            "auto: using calibrated GPU profile for {} (crossover: {} elements)",
-                            backend.adapter_name(),
-                            threshold.unwrap()
-                        );
-                        (true, Some(backend))
-                    } else {
-                        println!(
-                            "auto: using CPU; no matching calibrated GPU crossover for {} at {elements} elements",
-                            backend.adapter_name()
-                        );
+                ExecutionTarget::Auto => match gpuw_backend_wgpu::WgpuBackend::new() {
+                    Err(error) => {
+                        println!("auto: using CPU; GPU backend unavailable: {error:#}");
                         (false, None)
+                    }
+                    Ok(backend) => {
+                        let profile = match load_calibration_profile(backend.adapter_name()) {
+                            Ok(profile) => profile,
+                            Err(error) => {
+                                eprintln!("Ignoring unreadable calibration profile: {error:#}");
+                                None
+                            }
+                        };
+                        let threshold = profile.and_then(|item| item.crossover_elements);
+                        let selected = threshold.is_some_and(|minimum| elements >= minimum);
+                        if selected {
+                            let minimum = threshold.expect("selected threshold exists");
+                            println!(
+                                "auto: using calibrated GPU profile for {} (crossover: {} elements)",
+                                backend.adapter_name(),
+                                minimum
+                            );
+                            (true, Some(backend))
+                        } else {
+                            println!(
+                                "auto: using CPU; no matching calibrated GPU crossover for {} at {elements} elements",
+                                backend.adapter_name()
+                            );
+                            (false, None)
+                        }
                     }
                 }
             };
