@@ -349,7 +349,8 @@ impl WgpuBackend {
                 let Some(buffers) = pool.pop() else {
                     break;
                 };
-                self.submission_pool_evictions.fetch_add(1, Ordering::Relaxed);
+                self.submission_pool_evictions
+                    .fetch_add(1, Ordering::Relaxed);
                 retained = retained.saturating_sub(
                     buffers
                         .capacity_bytes
