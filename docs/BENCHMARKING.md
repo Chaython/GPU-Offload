@@ -11,6 +11,10 @@ Run release builds and compare CPU/GPU at multiple sizes. The CLI performs one w
 
 Auto uses a placeholder threshold, not a measured universal crossover. One workload is not representative of arbitrary applications.
 
+## Per-adapter crossover calibration
+
+Run `cargo run --release -p gpuw-cli --features gpu -- calibrate --min-elements 1024 --max-elements 4194304 --iterations 7` to sweep geometrically increasing input sizes for the built-in affine transform. The command warms each size, verifies CPU and GPU outputs against the same CPU reference, and reports median end-to-end timings and the GPU/CPU ratio. It includes the requested maximum size even when it is not a power of two. The first sampled size where GPU median time is lower is an observed crossover for this adapter, workload, driver, power mode and system state only; it is not a universal threshold. Calibration does not persist a threshold or silently alter `--target auto`. Repeat runs and calibrate each workload class before using results to guide scheduling. GPU timings include upload, dispatch, synchronization and readback; CPU timings include Rayon execution and output allocation. Adapter/device and first-use initialization are excluded.
+
 
 ## Repeated batch comparison
 
