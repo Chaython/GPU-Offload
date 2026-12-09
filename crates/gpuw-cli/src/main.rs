@@ -483,7 +483,9 @@ fn main() -> Result<()> {
             }
 
             let input = make_input(elements);
-            let transform = Transform { scale, bias };
+            if elements > u32::MAX as usize {
+                bail!("Element count exceeds the GPU shader indexing limit");
+            }
             let requested = match target {
                 Target::Cpu => ExecutionTarget::Cpu,
                 Target::Gpu => ExecutionTarget::Gpu,
@@ -537,10 +539,13 @@ fn main() -> Result<()> {
             let _warmup = if use_gpu {
                 #[cfg(feature = "gpu")]
                 {
-                    gpu_backend
-                        .as_mut()
-                        .expect("GPU backend initialized")
-                        .transform(&input, scale, bias)?
+                    run_workload_gpu(
+                        gpu_backend.as_mut().expect("GPU backend initialized"),
+                        workload,
+                        &input,
+                        scale,
+                        bias,
+                    )?
                 }
                 #[cfg(not(feature = "gpu"))]
                 {
@@ -556,10 +561,13 @@ fn main() -> Result<()> {
                 output = if use_gpu {
                     #[cfg(feature = "gpu")]
                     {
-                        gpu_backend
-                            .as_mut()
-                            .expect("GPU backend initialized")
-                            .transform(&input, scale, bias)?
+                        run_workload_gpu(
+                            gpu_backend.as_mut().expect("GPU backend initialized"),
+                            workload,
+                            &input,
+                            scale,
+                            bias,
+                        )?
                     }
                     #[cfg(not(feature = "gpu"))]
                     {
@@ -834,6 +842,54 @@ mod calibration_tests {
         let samples = vec![sample(1024, 0.98), sample(2048, 1.0)];
         assert_eq!(conservative_crossover(&samples), None);
     }
+}
+
+#[cfg(feature = "gpu")]
+fn run_workload_gpu(
+    backend: &mut gpuw_backend_wgpu::WgpuBackend,
+    workload: Workload,
+    input: &[f32],
+    scale: f32,
+    bias: f32,
+) -> Result<Vec<f32>> {
+    match workload {
+        Workload::Affine => backend.transform(input, scale, bias),
+        Workload::Square => {
+            if input.len() > u32::MAX as usize {
+                bail!("Element count exceeds the GPU shader indexing limit");
+            }
+            let shader = include_str!("../../../examples/square.wgsl");
+            let uniform = [input.len() as u32, 0, 0, 0];
+            backend.run_f32_kernel(
+                shader,
+                "main",
+                input,
+                bytemuck::cast_slice(&uniform),
+                (input.len() as u32).div_ceil(256),
+            )
+        }
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn verify_workload_output(workload: Workload, actual: &[f32], expected: &[f32]) -> Result<()> {
+    if actual.len() != expected.len() {
+        bail!(
+            "{:?} output length mismatch: expected {}, got {}",
+            workload,
+            expected.len(),
+            actual.len()
+        );
+    }
+    let max_error = actual
+        .iter()
+        .zip(expected)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    if max_error > 1.0e-4 {
+        bail!("{:?} output verification failed: max error {max_error}", workload);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "gpu")]
