@@ -628,9 +628,7 @@ fn validate_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
             bail!("Calibration timing ratio must be finite and positive");
         }
         let tolerance = 1.0e-9_f64.max(measured_ratio.abs() * 1.0e-6);
-        if !tolerance.is_finite()
-            || (sample.gpu_over_cpu - measured_ratio).abs() > tolerance
-        {
+        if !tolerance.is_finite() || (sample.gpu_over_cpu - measured_ratio).abs() > tolerance {
             bail!("Calibration sample ratio does not match its recorded timings");
         }
     }
