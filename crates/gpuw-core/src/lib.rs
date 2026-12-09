@@ -59,6 +59,12 @@ mod tests {
     }
 
     #[test]
+    fn square_is_correct_and_preserves_empty_input() {
+        assert_eq!(square(&[0.0, 1.0, -2.0, 0.5]), vec![0.0, 1.0, 4.0, 0.25]);
+        assert!(square(&[]).is_empty());
+    }
+
+    #[test]
     fn empty_input_stays_empty() {
         assert!(
             Transform {
