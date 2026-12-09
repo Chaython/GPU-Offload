@@ -400,7 +400,7 @@ fn main() -> Result<()> {
                 }
                 let crossover_elements = conservative_crossover(&samples);
                 let profile = CalibrationProfile {
-                    adapter: backend.adapter_name().to_owned(),
+                    adapter: backend.adapter_identity().to_owned(),
                     workload: "affine-f32-v1".to_owned(),
                     samples,
                     crossover_elements,
@@ -453,7 +453,7 @@ fn main() -> Result<()> {
                         (false, None)
                     }
                     Ok(backend) => {
-                        let profile = match load_calibration_profile(backend.adapter_name()) {
+                        let profile = match load_calibration_profile(backend.adapter_identity()) {
                             Ok(profile) => profile,
                             Err(error) => {
                                 eprintln!("Ignoring unreadable calibration profile: {error:#}");
