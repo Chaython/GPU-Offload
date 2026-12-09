@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use gpuw_core::{ExecutionTarget, Transform, make_input};
 #[cfg(feature = "gpu")]
 use std::fs;
-use std::{path::PathBuf, time::Instant};
 use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, time::Instant};
 
 #[derive(Parser)]
 #[command(name = "gpuw", about = "CPU/GPU workload execution prototype")]
@@ -410,7 +410,10 @@ fn main() -> Result<()> {
                 } else {
                     println!("no stable GPU crossover found; auto will keep this workload on CPU");
                 }
-                println!("saved adapter profile: {}", calibration_profile_path()?.display());
+                println!(
+                    "saved adapter profile: {}",
+                    calibration_profile_path()?.display()
+                );
                 println!(
                     "timings include CPU scheduling or GPU upload, dispatch, synchronization and readback; adapter/device and first-use initialization are excluded"
                 );
@@ -587,9 +590,10 @@ fn load_calibration_profile(adapter: &str) -> Result<Option<CalibrationProfile>>
     }
     let contents = fs::read_to_string(path)?;
     let store: CalibrationStore = serde_json::from_str(&contents)?;
-    Ok(store.profiles.into_iter().find(|profile| {
-        profile.adapter == adapter && profile.workload == "affine-f32-v1"
-    }))
+    Ok(store
+        .profiles
+        .into_iter()
+        .find(|profile| profile.adapter == adapter && profile.workload == "affine-f32-v1"))
 }
 
 #[cfg(feature = "gpu")]
@@ -644,11 +648,7 @@ mod calibration_tests {
 
     #[test]
     fn crossover_rejects_isolated_gpu_win_and_noisy_tail() {
-        let samples = vec![
-            sample(1024, 0.90),
-            sample(2048, 1.02),
-            sample(4096, 0.80),
-        ];
+        let samples = vec![sample(1024, 0.90), sample(2048, 1.02), sample(4096, 0.80)];
         assert_eq!(conservative_crossover(&samples), Some(4096));
     }
 
