@@ -44,6 +44,22 @@ enum Command {
         #[arg(long, default_value_t = 64)]
         submission_pool_mib: u64,
     },
+    /// Measure CPU/GPU crossover on this adapter using the built-in transform.
+    Calibrate {
+        /// First workload size in f32 elements.
+        #[arg(long, default_value_t = 1_024)]
+        min_elements: usize,
+        /// Largest workload size in f32 elements; sizes double until this bound.
+        #[arg(long, default_value_t = 4_194_304)]
+        max_elements: usize,
+        /// Timed repetitions per backend and size (median is reported).
+        #[arg(long, default_value_t = 7)]
+        iterations: usize,
+        #[arg(long, default_value_t = 2.0)]
+        scale: f32,
+        #[arg(long, default_value_t = 1.0)]
+        bias: f32,
+    },
     Bench {
         #[arg(long, value_enum, default_value_t = Target::Auto)]
         target: Target,
@@ -312,6 +328,80 @@ fn main() -> Result<()> {
                 bail!("Batch benchmarking requires --features gpu");
             }
         }
+        Command::Calibrate {
+            min_elements,
+            max_elements,
+            iterations,
+            scale,
+            bias,
+        } => {
+            if min_elements == 0 || max_elements < min_elements || iterations == 0 {
+                bail!("Calibration requires min-elements > 0, max-elements >= min-elements, and iterations >= 1");
+            }
+            if max_elements > u32::MAX as usize {
+                bail!("Maximum calibration size exceeds the GPU shader indexing limit");
+            }
+            #[cfg(feature = "gpu")]
+            {
+                let mut backend = gpuw_backend_wgpu::WgpuBackend::new()?;
+                let transform = Transform { scale, bias };
+                println!("adapter: {}", backend.adapter_name());
+                println!("calibration: geometric sweep, {} timed repetitions per backend", iterations);
+                println!("elements,cpu_median_ms,gpu_median_ms,gpu_over_cpu");
+                let mut elements = min_elements;
+                let mut crossover_candidates = Vec::new();
+                while elements <= max_elements {
+                    let input = make_input(elements);
+                    let cpu_reference = transform.apply(&input);
+                    let warm_gpu = backend.transform(&input, scale, bias)?;
+                    verify_transform_output(&warm_gpu, &cpu_reference)?;
+
+                    let mut cpu_samples = Vec::with_capacity(iterations);
+                    let mut gpu_samples = Vec::with_capacity(iterations);
+                    for _ in 0..iterations {
+                        let start = Instant::now();
+                        let cpu_output = transform.apply(&input);
+                        cpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                        verify_transform_output(&cpu_output, &cpu_reference)?;
+
+                        let start = Instant::now();
+                        let gpu_output = backend.transform(&input, scale, bias)?;
+                        gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                        verify_transform_output(&gpu_output, &cpu_reference)?;
+                    }
+                    let cpu_ms = median(&mut cpu_samples);
+                    let gpu_ms = median(&mut gpu_samples);
+                    let ratio = gpu_ms / cpu_ms;
+                    println!("{elements},{cpu_ms:.4},{gpu_ms:.4},{ratio:.3}");
+                    if ratio < 1.0 {
+                        crossover_candidates.push(elements);
+                    }
+                    if elements == max_elements {
+                        break;
+                    }
+                    elements = elements.saturating_mul(2);
+                    if elements == 0 {
+                        break;
+                    }
+                    if elements > max_elements && max_elements > min_elements {
+                        // Include the requested upper bound even when it is not a power of two.
+                        elements = max_elements;
+                    }
+                }
+                if let Some(first) = crossover_candidates.first() {
+                    println!("observed GPU-faster sizes: {} through {} elements (sampled)", first, crossover_candidates.last().unwrap());
+                    println!("first sampled GPU win: {first} elements; this is workload/adapter/power-state specific, not a universal auto threshold");
+                } else {
+                    println!("no sampled size was faster on GPU end-to-end; retain CPU for this workload under these conditions");
+                }
+                println!("timings include CPU scheduling or GPU upload, dispatch, synchronization and readback; adapter/device and first-use initialization are excluded");
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (min_elements, max_elements, iterations, scale, bias);
+                bail!("Calibration requires --features gpu");
+            }
+        }
         Command::Bench {
             target,
             elements,
@@ -404,6 +494,31 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "gpu")]
+fn verify_transform_output(actual: &[f32], expected: &[f32]) -> Result<()> {
+    if actual.len() != expected.len() {
+        bail!("Transform output length mismatch: expected {}, got {}", expected.len(), actual.len());
+    }
+    let max_error = actual.iter().zip(expected)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    if max_error > 1.0e-4 {
+        bail!("Transform verification failed: max error {max_error}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "gpu")]
+fn median(samples: &mut [f64]) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    let middle = samples.len() / 2;
+    if samples.len() % 2 == 0 {
+        (samples[middle - 1] + samples[middle]) / 2.0
+    } else {
+        samples[middle]
+    }
 }
 
 #[cfg(feature = "gpu")]
