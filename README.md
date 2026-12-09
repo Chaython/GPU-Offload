@@ -7,7 +7,7 @@ Rust-first CPU/GPU workload runtime and research project. The initial milestone 
 The MVP contains:
 - Rayon CPU reference execution
 - Optional portable GPU compute through wgpu
-- A simple affine transform workload to verify dispatch and readback
+- Built-in affine and square workloads to verify CPU/GPU execution and readback
 - Caller-supplied WGSL compute kernels with an exact-source pipeline cache
 - CLI diagnostics and correctness-checked benchmark
 - Windows CI for CPU tests and GPU-feature compilation
@@ -38,7 +38,7 @@ The generic kernel API uses group 0 bindings 0/1 for read-only input and read-wr
 
 ## Workspace
 
-- `gpuw-core`: workload contracts and CPU reference.
+- `gpuw-core`: workload contracts and Rayon CPU references for affine and square workloads.
 - `gpuw-backend-wgpu`: portable GPU compute backend.
 - `gpuw-cli`: diagnostics and benchmark harness.
 
