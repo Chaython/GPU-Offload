@@ -401,7 +401,8 @@ fn main() -> Result<()> {
                     for iteration in 0..iterations {
                         if iteration % 2 == 0 {
                             let start = Instant::now();
-                            let gpu_output = run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
+                            let gpu_output =
+                                run_workload_gpu(&mut backend, workload, &input, scale, bias)?;
                             gpu_samples.push(start.elapsed().as_secs_f64() * 1000.0);
                             verify_workload_output(workload, &gpu_output, &cpu_reference)?;
 
@@ -466,7 +467,14 @@ fn main() -> Result<()> {
             }
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (min_elements, max_elements, workload, iterations, scale, bias);
+                let _ = (
+                    min_elements,
+                    max_elements,
+                    workload,
+                    iterations,
+                    scale,
+                    bias,
+                );
                 bail!("Calibration requires --features gpu");
             }
         }
@@ -501,7 +509,10 @@ fn main() -> Result<()> {
                         (false, None)
                     }
                     Ok(backend) => {
-                        let profile = match load_calibration_profile(backend.adapter_identity(), workload.profile_id()) {
+                        let profile = match load_calibration_profile(
+                            backend.adapter_identity(),
+                            workload.profile_id(),
+                        ) {
                             Ok(profile) => profile,
                             Err(error) => {
                                 eprintln!("Ignoring unreadable calibration profile: {error:#}");
@@ -921,7 +932,10 @@ fn verify_workload_output(workload: Workload, actual: &[f32], expected: &[f32]) 
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f32, f32::max);
     if max_error > 1.0e-4 {
-        bail!("{:?} output verification failed: max error {max_error}", workload);
+        bail!(
+            "{:?} output verification failed: max error {max_error}",
+            workload
+        );
     }
     Ok(())
 }
