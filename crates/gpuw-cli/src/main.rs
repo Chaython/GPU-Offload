@@ -627,6 +627,17 @@ struct CalibrationStore {
 }
 
 #[cfg(any(feature = "gpu", test))]
+fn matching_calibration_profile<'a>(
+    profiles: &'a [CalibrationProfile],
+    adapter: &str,
+    workload: &str,
+) -> Option<&'a CalibrationProfile> {
+    profiles
+        .iter()
+        .find(|profile| profile.adapter == adapter && profile.workload == workload)
+}
+
+#[cfg(any(feature = "gpu", test))]
 fn conservative_crossover(samples: &[CalibrationSample]) -> Option<usize> {
     samples.iter().enumerate().find_map(|(index, sample)| {
         samples[index..]
@@ -704,10 +715,7 @@ fn load_calibration_profile(adapter: &str, workload: &str) -> Result<Option<Cali
     if store.version != 1 {
         bail!("Unsupported calibration profile version: {}", store.version);
     }
-    let profile = store
-        .profiles
-        .into_iter()
-        .find(|profile| profile.adapter == adapter && profile.workload == workload);
+    let profile = matching_calibration_profile(&store.profiles, adapter, workload).cloned();
     if let Some(profile) = &profile {
         validate_calibration_profile(profile)?;
     }
@@ -744,7 +752,8 @@ fn save_calibration_profile(profile: &CalibrationProfile) -> Result<()> {
 #[cfg(test)]
 mod calibration_tests {
     use super::{
-        CalibrationProfile, CalibrationSample, conservative_crossover, validate_calibration_profile,
+        CalibrationProfile, CalibrationSample, Workload, conservative_crossover,
+        matching_calibration_profile, validate_calibration_profile,
     };
 
     fn profile(samples: Vec<CalibrationSample>) -> CalibrationProfile {
@@ -763,6 +772,31 @@ mod calibration_tests {
             gpu_median_ms: ratio,
             gpu_over_cpu: ratio,
         }
+    }
+
+    #[test]
+    fn calibration_profiles_are_isolated_by_workload() {
+        let affine_samples = vec![sample(1024, 0.8)];
+        let square_samples = vec![sample(1024, 1.2)];
+        let affine = profile(affine_samples);
+        let mut square = profile(square_samples);
+        square.workload = Workload::Square.profile_id().into();
+        let profiles = vec![affine, square];
+
+        assert_eq!(
+            matching_calibration_profile(&profiles, "test-adapter", Workload::Affine.profile_id())
+                .map(|item| item.workload.as_str()),
+            Some("affine-f32-v1")
+        );
+        assert_eq!(
+            matching_calibration_profile(&profiles, "test-adapter", Workload::Square.profile_id())
+                .map(|item| item.workload.as_str()),
+            Some("square-f32-v1")
+        );
+        assert!(
+            matching_calibration_profile(&profiles, "other-adapter", Workload::Square.profile_id())
+                .is_none()
+        );
     }
 
     #[test]
@@ -888,26 +922,6 @@ fn verify_workload_output(workload: Workload, actual: &[f32], expected: &[f32]) 
         .fold(0.0_f32, f32::max);
     if max_error > 1.0e-4 {
         bail!("{:?} output verification failed: max error {max_error}", workload);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "gpu")]
-fn verify_transform_output(actual: &[f32], expected: &[f32]) -> Result<()> {
-    if actual.len() != expected.len() {
-        bail!(
-            "Transform output length mismatch: expected {}, got {}",
-            expected.len(),
-            actual.len()
-        );
-    }
-    let max_error = actual
-        .iter()
-        .zip(expected)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0_f32, f32::max);
-    if max_error > 1.0e-4 {
-        bail!("Transform verification failed: max error {max_error}");
     }
     Ok(())
 }
