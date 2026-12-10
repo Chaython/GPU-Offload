@@ -855,8 +855,14 @@ mod calibration_tests {
 
     #[test]
     fn workload_descriptors_have_stable_distinct_profile_ids() {
-        assert_eq!(Workload::Affine.descriptor().spec.profile_id(), "affine-f32-v1");
-        assert_eq!(Workload::Square.descriptor().spec.profile_id(), "square-f32-v1");
+        assert_eq!(
+            Workload::Affine.descriptor().spec.profile_id(),
+            "affine-f32-v1"
+        );
+        assert_eq!(
+            Workload::Square.descriptor().spec.profile_id(),
+            "square-f32-v1"
+        );
         assert_eq!(Workload::Sqrt.descriptor().spec.profile_id(), "sqrt-f32-v1");
         assert_ne!(
             Workload::Affine.descriptor().spec.profile_id(),
