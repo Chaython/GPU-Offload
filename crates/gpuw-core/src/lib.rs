@@ -33,6 +33,10 @@ pub fn square(input: &[f32]) -> Vec<f32> {
     input.par_iter().map(|&value| value * value).collect()
 }
 
+pub fn square_root(input: &[f32]) -> Vec<f32> {
+    input.par_iter().map(|&value| value.sqrt()).collect()
+}
+
 pub fn make_input(elements: usize) -> Vec<f32> {
     (0..elements)
         .map(|index| ((index % 10_000) as f32) / 10_000.0)
@@ -62,6 +66,12 @@ mod tests {
     fn square_is_correct_and_preserves_empty_input() {
         assert_eq!(square(&[0.0, 1.0, -2.0, 0.5]), vec![0.0, 1.0, 4.0, 0.25]);
         assert!(square(&[]).is_empty());
+    }
+
+    #[test]
+    fn square_root_is_correct_and_preserves_empty_input() {
+        assert_eq!(square_root(&[0.0, 1.0, 4.0, 9.0]), vec![0.0, 1.0, 2.0, 3.0]);
+        assert!(square_root(&[]).is_empty());
     }
 
     #[test]
