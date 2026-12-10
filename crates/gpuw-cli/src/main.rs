@@ -859,12 +859,12 @@ mod calibration_tests {
         assert_eq!(Workload::Square.descriptor().spec.profile_id(), "square-f32-v1");
         assert_eq!(Workload::Sqrt.descriptor().spec.profile_id(), "sqrt-f32-v1");
         assert_ne!(
-            Workload::Affine.descriptor().profile_id,
-            Workload::Square.descriptor().profile_id
+            Workload::Affine.descriptor().spec.profile_id(),
+            Workload::Square.descriptor().spec.profile_id()
         );
         assert_ne!(
             Workload::Square.descriptor().profile_id,
-            Workload::Sqrt.descriptor().profile_id
+            Workload::Sqrt.descriptor().spec.profile_id()
         );
     }
 
