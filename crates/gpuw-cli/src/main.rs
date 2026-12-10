@@ -863,7 +863,7 @@ mod calibration_tests {
             Workload::Square.descriptor().spec.profile_id()
         );
         assert_ne!(
-            Workload::Square.descriptor().profile_id,
+            Workload::Square.descriptor().spec.profile_id(),
             Workload::Sqrt.descriptor().spec.profile_id()
         );
     }
