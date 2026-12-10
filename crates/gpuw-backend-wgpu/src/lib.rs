@@ -1444,4 +1444,17 @@ mod tests {
             .validate(&module)
             .expect("example WGSL should validate");
     }
+
+    #[test]
+    fn bundled_square_root_shader_is_valid_wgsl() {
+        let source = include_str!("../../../examples/sqrt.wgsl");
+        let module = naga::front::wgsl::parse_str(source).expect("square-root WGSL should parse");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("square-root WGSL should validate");
+    }
 }
