@@ -92,8 +92,7 @@ enum Workload {
 
 #[derive(Clone, Copy)]
 struct WorkloadDescriptor {
-    profile_id: &'static str,
-    cpu: fn(&[f32], f32, f32) -> Vec<f32>,
+    spec: gpuw_core::WorkloadSpec,
     #[cfg(feature = "gpu")]
     gpu: GpuWorkload,
 }
@@ -122,15 +121,13 @@ fn sqrt_cpu(input: &[f32], _scale: f32, _bias: f32) -> Vec<f32> {
 }
 
 const AFFINE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
-    profile_id: "affine-f32-v1",
-    cpu: affine_cpu,
+    spec: gpuw_core::WorkloadSpec::new("affine-f32-v1", affine_cpu),
     #[cfg(feature = "gpu")]
     gpu: GpuWorkload::AffineTransform,
 };
 
 const SQUARE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
-    profile_id: "square-f32-v1",
-    cpu: square_cpu,
+    spec: gpuw_core::WorkloadSpec::new("square-f32-v1", square_cpu),
     #[cfg(feature = "gpu")]
     gpu: GpuWorkload::Wgsl {
         source: include_str!("../../../examples/square.wgsl"),
@@ -140,8 +137,7 @@ const SQUARE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
 };
 
 const SQRT_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
-    profile_id: "sqrt-f32-v1",
-    cpu: sqrt_cpu,
+    spec: gpuw_core::WorkloadSpec::new("sqrt-f32-v1", sqrt_cpu),
     #[cfg(feature = "gpu")]
     gpu: GpuWorkload::Wgsl {
         source: include_str!("../../../examples/sqrt.wgsl"),
@@ -160,11 +156,11 @@ impl Workload {
     }
 
     fn profile_id(self) -> &'static str {
-        self.descriptor().profile_id
+        self.descriptor().spec.profile_id()
     }
 
     fn apply_cpu(self, input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
-        (self.descriptor().cpu)(input, scale, bias)
+        self.descriptor().spec.apply_cpu(input, scale, bias)
     }
 }
 
@@ -859,9 +855,9 @@ mod calibration_tests {
 
     #[test]
     fn workload_descriptors_have_stable_distinct_profile_ids() {
-        assert_eq!(Workload::Affine.descriptor().profile_id, "affine-f32-v1");
-        assert_eq!(Workload::Square.descriptor().profile_id, "square-f32-v1");
-        assert_eq!(Workload::Sqrt.descriptor().profile_id, "sqrt-f32-v1");
+        assert_eq!(Workload::Affine.descriptor().spec.profile_id(), "affine-f32-v1");
+        assert_eq!(Workload::Square.descriptor().spec.profile_id(), "square-f32-v1");
+        assert_eq!(Workload::Sqrt.descriptor().spec.profile_id(), "sqrt-f32-v1");
         assert_ne!(
             Workload::Affine.descriptor().profile_id,
             Workload::Square.descriptor().profile_id
