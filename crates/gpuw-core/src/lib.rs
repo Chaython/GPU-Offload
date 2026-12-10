@@ -1,5 +1,36 @@
 use rayon::prelude::*;
 
+/// A reusable CPU reference contract for a stable, versioned workload.
+///
+/// GPU execution metadata intentionally lives in the backend/integration layer:
+/// the core crate stays independent of wgpu and can be used by CPU-only hosts.
+/// The profile ID must change whenever the workload's semantics change.
+#[derive(Clone, Copy)]
+pub struct WorkloadSpec {
+    profile_id: &'static str,
+    cpu_reference: fn(&[f32], f32, f32) -> Vec<f32>,
+}
+
+impl WorkloadSpec {
+    /// Defines a workload using a stable profile ID and its authoritative CPU reference.
+    pub const fn new(
+        profile_id: &'static str,
+        cpu_reference: fn(&[f32], f32, f32) -> Vec<f32>,
+    ) -> Self {
+        Self { profile_id, cpu_reference }
+    }
+
+    /// Stable, versioned identity used to keep calibration profiles workload-specific.
+    pub const fn profile_id(self) -> &'static str {
+        self.profile_id
+    }
+
+    /// Executes the workload's CPU reference implementation.
+    pub fn apply_cpu(self, input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
+        (self.cpu_reference)(input, scale, bias)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionTarget {
     Cpu,
