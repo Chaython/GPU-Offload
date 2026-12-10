@@ -17,7 +17,10 @@ impl WorkloadSpec {
         profile_id: &'static str,
         cpu_reference: fn(&[f32], f32, f32) -> Vec<f32>,
     ) -> Self {
-        Self { profile_id, cpu_reference }
+        Self {
+            profile_id,
+            cpu_reference,
+        }
     }
 
     /// Stable, versioned identity used to keep calibration profiles workload-specific.
