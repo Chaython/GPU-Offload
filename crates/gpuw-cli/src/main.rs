@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{ExecutionTarget, Transform, make_input, square};
+use gpuw_core::{ExecutionTarget, Transform, make_input, square, square_root};
 #[cfg(any(feature = "gpu", test))]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
@@ -87,6 +87,7 @@ enum Command {
 enum Workload {
     Affine,
     Square,
+    Sqrt,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +117,10 @@ fn square_cpu(input: &[f32], _scale: f32, _bias: f32) -> Vec<f32> {
     square(input)
 }
 
+fn sqrt_cpu(input: &[f32], _scale: f32, _bias: f32) -> Vec<f32> {
+    square_root(input)
+}
+
 const AFFINE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
     profile_id: "affine-f32-v1",
     cpu: affine_cpu,
@@ -134,11 +139,23 @@ const SQUARE_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
     },
 };
 
+const SQRT_WORKLOAD: WorkloadDescriptor = WorkloadDescriptor {
+    profile_id: "sqrt-f32-v1",
+    cpu: sqrt_cpu,
+    #[cfg(feature = "gpu")]
+    gpu: GpuWorkload::Wgsl {
+        source: include_str!("../../../examples/sqrt.wgsl"),
+        entry: "main",
+        workgroup_size: 256,
+    },
+};
+
 impl Workload {
     fn descriptor(self) -> &'static WorkloadDescriptor {
         match self {
             Self::Affine => &AFFINE_WORKLOAD,
             Self::Square => &SQUARE_WORKLOAD,
+            Self::Sqrt => &SQRT_WORKLOAD,
         }
     }
 
@@ -844,9 +861,14 @@ mod calibration_tests {
     fn workload_descriptors_have_stable_distinct_profile_ids() {
         assert_eq!(Workload::Affine.descriptor().profile_id, "affine-f32-v1");
         assert_eq!(Workload::Square.descriptor().profile_id, "square-f32-v1");
+        assert_eq!(Workload::Sqrt.descriptor().profile_id, "sqrt-f32-v1");
         assert_ne!(
             Workload::Affine.descriptor().profile_id,
             Workload::Square.descriptor().profile_id
+        );
+        assert_ne!(
+            Workload::Square.descriptor().profile_id,
+            Workload::Sqrt.descriptor().profile_id
         );
     }
 
@@ -861,6 +883,11 @@ mod calibration_tests {
             vec![1.0, 4.0]
         );
         assert!(Workload::Square.apply_cpu(&[], 1.0, 0.0).is_empty());
+        assert_eq!(
+            Workload::Sqrt.apply_cpu(&[0.0, 1.0, 4.0, 9.0], 1.0, 0.0),
+            vec![0.0, 1.0, 2.0, 3.0]
+        );
+        assert!(Workload::Sqrt.apply_cpu(&[], 1.0, 0.0).is_empty());
     }
 
     #[test]
