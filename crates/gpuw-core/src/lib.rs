@@ -34,6 +34,66 @@ impl WorkloadSpec {
     }
 }
 
+/// Error returned when a workload cannot be added to a registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkloadRegistrationError {
+    EmptyProfileId,
+    DuplicateProfileId,
+}
+
+/// Application-owned collection of CPU-reference workload specifications.
+/// GPU execution metadata remains in the host's backend integration layer.
+#[derive(Default)]
+pub struct WorkloadRegistry {
+    specs: Vec<WorkloadSpec>,
+}
+
+impl WorkloadRegistry {
+    /// Creates an empty workload registry.
+    pub const fn new() -> Self {
+        Self { specs: Vec::new() }
+    }
+
+    /// Registers a workload, rejecting empty or duplicate profile identities.
+    pub fn register(&mut self, spec: WorkloadSpec) -> Result<(), WorkloadRegistrationError> {
+        if spec.profile_id().trim().is_empty() {
+            return Err(WorkloadRegistrationError::EmptyProfileId);
+        }
+        if self
+            .specs
+            .iter()
+            .any(|registered| registered.profile_id() == spec.profile_id())
+        {
+            return Err(WorkloadRegistrationError::DuplicateProfileId);
+        }
+        self.specs.push(spec);
+        Ok(())
+    }
+
+    /// Finds a registered workload by its stable profile identity.
+    pub fn get(&self, profile_id: &str) -> Option<WorkloadSpec> {
+        self.specs
+            .iter()
+            .copied()
+            .find(|spec| spec.profile_id() == profile_id)
+    }
+
+    /// Iterates over registered workload specifications in registration order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &WorkloadSpec> {
+        self.specs.iter()
+    }
+
+    /// Returns the number of registered workloads.
+    pub fn len(&self) -> usize {
+        self.specs.len()
+    }
+
+    /// Returns whether the registry contains no workloads.
+    pub fn is_empty(&self) -> bool {
+        self.specs.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionTarget {
     Cpu,
@@ -80,6 +140,46 @@ pub fn make_input(elements: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identity_cpu(input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
+        input.iter().map(|value| value * scale + bias).collect()
+    }
+
+    #[test]
+    fn workload_spec_exposes_identity_and_cpu_reference() {
+        let spec = WorkloadSpec::new("identity-f32-v1", identity_cpu);
+        assert_eq!(spec.profile_id(), "identity-f32-v1");
+        assert_eq!(spec.apply_cpu(&[1.0, 2.0], 2.0, 1.0), vec![3.0, 5.0]);
+    }
+
+    #[test]
+    fn registry_registers_and_resolves_workloads() {
+        let spec = WorkloadSpec::new("identity-f32-v1", identity_cpu);
+        let mut registry = WorkloadRegistry::new();
+        assert!(registry.is_empty());
+        registry.register(spec).unwrap();
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.iter().count(), 1);
+        let resolved = registry.get("identity-f32-v1").unwrap();
+        assert_eq!(resolved.apply_cpu(&[2.0], 3.0, 1.0), vec![7.0]);
+        assert!(registry.get("missing-f32-v1").is_none());
+    }
+
+    #[test]
+    fn registry_rejects_empty_and_duplicate_profile_ids() {
+        let mut registry = WorkloadRegistry::new();
+        assert_eq!(
+            registry.register(WorkloadSpec::new("  ", identity_cpu)),
+            Err(WorkloadRegistrationError::EmptyProfileId)
+        );
+        let spec = WorkloadSpec::new("identity-f32-v1", identity_cpu);
+        registry.register(spec).unwrap();
+        assert_eq!(
+            registry.register(spec),
+            Err(WorkloadRegistrationError::DuplicateProfileId)
+        );
+        assert_eq!(registry.len(), 1);
+    }
 
     #[test]
     fn transform_is_correct() {
