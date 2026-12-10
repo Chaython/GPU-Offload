@@ -28,7 +28,7 @@ cargo run --release -p gpuw-cli --features gpu -- info
 cargo run --release -p gpuw-cli --features gpu -- run-kernel --shader examples/square.wgsl --elements 1000000
 cargo run --release -p gpuw-cli --features gpu -- bench --target gpu --elements 4000000 --iterations 20
 cargo run --release -p gpuw-cli --features gpu -- bench --target auto --elements 4000000
-cargo run --release -p gpuw-cli --features gpu -- calibrate --min-elements 1024 --max-elements 4194304 --iterations 7
+cargo run --release -p gpuw-cli --features gpu -- calibrate --min-elements 1024 --max-elements 4194304 --iterations 7\ncargo run --release -p gpuw-cli --features gpu -- calibrate --workload sqrt --min-elements 1024 --max-elements 4194304 --iterations 7
 cargo run --release -p gpuw-cli --features gpu -- bench-batch --jobs 8 --elements 262144 --iterations 10
 ```
 
