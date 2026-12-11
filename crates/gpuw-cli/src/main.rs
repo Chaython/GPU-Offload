@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{CpuExecutor, ExecutionTarget, Transform, WorkloadExecutor, make_input, square, square_root};
+use gpuw_core::{
+    CpuExecutor, ExecutionTarget, Transform, WorkloadExecutor, make_input, square, square_root,
+};
 #[cfg(any(feature = "gpu", test))]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
