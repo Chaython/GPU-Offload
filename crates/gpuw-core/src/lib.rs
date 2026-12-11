@@ -202,8 +202,7 @@ mod tests {
 
     #[test]
     fn registration_errors_implement_standard_error_traits() {
-        let error: Box<dyn std::error::Error> =
-            Box::new(WorkloadRegistrationError::EmptyProfileId);
+        let error: Box<dyn std::error::Error> = Box::new(WorkloadRegistrationError::EmptyProfileId);
         assert!(error.to_string().contains("cannot be empty"));
     }
 
