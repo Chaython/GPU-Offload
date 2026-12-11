@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use gpuw_core::{ExecutionTarget, Transform, make_input, square, square_root};
+use gpuw_core::{CpuExecutor, ExecutionTarget, Transform, WorkloadExecutor, make_input, square, square_root};
 #[cfg(any(feature = "gpu", test))]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "gpu")]
@@ -160,7 +160,10 @@ impl Workload {
     }
 
     fn apply_cpu(self, input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
-        self.descriptor().spec.apply_cpu(input, scale, bias)
+        let mut executor = CpuExecutor;
+        executor
+            .execute(self.descriptor().spec, input, scale, bias)
+            .unwrap_or_else(|never| match never {})
     }
 }
 
