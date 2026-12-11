@@ -43,7 +43,7 @@ impl WorkloadExecutor for CpuExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     fn affine(input: &[f32], scale: f32, bias: f32) -> Vec<f32> {
         input.iter().map(|value| value * scale + bias).collect()
     }
